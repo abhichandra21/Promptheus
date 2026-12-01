@@ -876,7 +876,7 @@ class OpenAIProvider(OpenAICompatibleProvider):
     def __init__(
         self,
         api_key: str,
-        model_name: str = "gpt-6.1-sol",
+        model_name: str = "gpt-6.2-sol",
         *,
         base_url: Optional[str] = None,
         organization: Optional[str] = None,

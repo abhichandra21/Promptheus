@@ -33,8 +33,8 @@
     },
     "openai": {
       "display_name": "OpenAI",
-      "default_model": "gpt-6.1-sol",
-      "tiers": {"fast": "gpt-6-luna", "balanced": "gpt-6.1-sol", "best": "gpt-6-astra"},
+      "default_model": "gpt-6.2-sol",
+      "tiers": {"fast": "gpt-6-luna", "balanced": "gpt-6.2-sol", "best": "gpt-6.2-astra"},
       "api_key_env": "OPENAI_API_KEY",
       "model_env": "OPENAI_MODEL",
       "base_url_env": "OPENAI_BASE_URL",
@@ -69,7 +69,7 @@
     "qwen": {
       "display_name": "Qwen",
       "default_model": "qwen3.7-plus",
-      "tiers": {"fast": "qwen3.8-flash", "balanced": "qwen3.7-plus", "best": "qwen3.8-max"},
+      "tiers": {"fast": "qwen3.8-flash", "balanced": "qwen3.7-plus", "best": "qwen4-max"},
       "api_key_env": "DASHSCOPE_API_KEY",
       "model_env": "QWEN_MODEL",
       "base_url_env": "DASHSCOPE_HTTP_BASE_URL",
