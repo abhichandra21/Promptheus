@@ -876,7 +876,7 @@ class OpenAIProvider(OpenAICompatibleProvider):
     def __init__(
         self,
         api_key: str,
-        model_name: str = "gpt-6.1-sol",
+        model_name: str = "gpt-6.2-sol",
         *,
         base_url: Optional[str] = None,
         organization: Optional[str] = None,
@@ -930,7 +930,7 @@ class GLMProvider(OpenAICompatibleProvider):
     # Z.ai documents only json_object for response_format.
     _question_schema_enabled = False
 
-    def __init__(self, api_key: str, model_name: str = "glm-5.3", base_url: Optional[str] = None) -> None:
+    def __init__(self, api_key: str, model_name: str = "glm-5.4", base_url: Optional[str] = None) -> None:
         super().__init__(
             api_key=api_key,
             model_name=model_name,
