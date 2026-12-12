@@ -66,7 +66,7 @@ async def get_settings():
             description="Select the AI provider to use for prompt refinement",
             type="select",
             value=app_config.provider or "",
-            options=["", "google", "anthropic", "openai", "groq", "qwen", "glm", "openrouter"],
+            options=["", "google", "anthropic", "openai", "groq", "qwen", "glm", "openrouter", "tollfree"],
             category="provider"
         ))
 
@@ -100,6 +100,7 @@ async def get_settings():
             ("DASHSCOPE_API_KEY", "Qwen API Key", "API key for Qwen/DashScope models"),
             ("ZHIPUAI_API_KEY", "GLM API Key", "API key for Zhipu GLM models"),
             ("OPENROUTER_API_KEY", "OpenRouter API Key", "API key for OpenRouter models"),
+            ("TOLLFREE_API_KEY", "tollfree API Key", "Key for your own tollfree service, which answers through your Claude or ChatGPT subscription"),
         ]
 
         for key, label, description in api_keys:
@@ -135,7 +136,8 @@ async def update_settings(update: SettingsUpdate, request: Request):
         valid_keys = [
             "PROMPTHEUS_PROVIDER", "PROMPTHEUS_MODEL", "PROMPTHEUS_ENABLE_HISTORY",
             "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-            "GROQ_API_KEY", "DASHSCOPE_API_KEY", "ZHIPUAI_API_KEY", "OPENROUTER_API_KEY"
+            "GROQ_API_KEY", "DASHSCOPE_API_KEY", "ZHIPUAI_API_KEY", "OPENROUTER_API_KEY",
+            "TOLLFREE_API_KEY",
         ]
 
         if update.key not in valid_keys:
@@ -228,7 +230,8 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                 "groq": "GROQ_API_KEY",
                 "qwen": "DASHSCOPE_API_KEY",
                 "glm": "ZHIPUAI_API_KEY",
-                "openrouter": "OPENROUTER_API_KEY"
+                "openrouter": "OPENROUTER_API_KEY",
+                "tollfree": "TOLLFREE_API_KEY",
             }
 
             if provider_id not in env_key_map:
@@ -237,7 +240,7 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                     provider=provider_id,
                     error=f"Unknown provider: {provider_id}",
                     error_type="invalid_provider",
-                    suggestion="Choose a valid provider: google, openai, anthropic, groq, qwen, glm, or openrouter"
+                    suggestion="Choose a valid provider: google, openai, anthropic, groq, qwen, glm, openrouter, or tollfree"
                 )
 
             env_key = env_key_map[provider_id]
@@ -334,11 +337,15 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                 test_prompt = "Validation ping"
                 validation_instruction = "Respond with 'OK'"
                 try:
-                    # Try to generate a response (this will validate the API key)
-                    response = provider.light_refine(
-                        prompt=test_prompt,
-                        system_instruction=validation_instruction
-                    )
+                    if provider_id == "tollfree":
+                        # Listing models checks the key without spending a generation on the subscription.
+                        provider.get_available_models()
+                    else:
+                        # Try to generate a response (this will validate the API key)
+                        response = provider.light_refine(
+                            prompt=test_prompt,
+                            system_instruction=validation_instruction
+                        )
 
                     # If we got here, the API key is valid
                     models_available = []
