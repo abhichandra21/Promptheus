@@ -59,6 +59,13 @@ Promptheus analyzes your prompts and refines them with:
 | **Alibaba Qwen** | qwen-max, qwen-plus | [DashScope](https://dashscope.aliyun.com) |
 | **Zhipu GLM** | glm-4-plus, glm-4-air | [Console](https://open.bigmodel.cn) |
 | **OpenRouter** | openrouter/auto (auto-routing) | [Dashboard](https://openrouter.ai) |
+| **tollfree** | claude/sonnet-5-5, claude/haiku-5-5, codex/gpt-5.6-luna | [tollfree](https://github.com/abhichandra21/tollfree) |
+
+tollfree is a local service that answers through your own Claude or ChatGPT subscription.
+Set `TOLLFREE_API_KEY`, then pick it with `PROMPTHEUS_PROVIDER=tollfree` or `--provider tollfree`.
+Promptheus calls `http://127.0.0.1:8096/v1`; set `TOLLFREE_BASE_URL` if tollfree is elsewhere.
+tollfree only listens on loopback, so from another machine forward the port: `ssh -N -L 8096:127.0.0.1:8096 <host>`.
+A failed tollfree call fails; Promptheus never falls back to a paid provider.
 
 OpenRouter integration in Promptheus is optimized around the `openrouter/auto` routing model:
 - Model listing is intentionally minimal: Promptheus does not expose your full OpenRouter account catalog.

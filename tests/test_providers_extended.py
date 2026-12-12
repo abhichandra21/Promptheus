@@ -14,6 +14,7 @@ from promptheus.providers import (
     QwenProvider,
     GLMProvider,
     OpenRouterProvider,
+    TollfreeProvider,
     get_provider,
     _parse_question_payload,
     _append_json_instruction,
@@ -727,6 +728,7 @@ def test_provider_defaults_match_providers_json():
         "qwen": QwenProvider,
         "glm": GLMProvider,
         "openrouter": OpenRouterProvider,
+        "tollfree": TollfreeProvider,
     }
     for name, cls in classes.items():
         assert inspect.signature(cls.__init__).parameters["model_name"].default == defaults[name], name
@@ -775,3 +777,61 @@ def test_anthropic_lookalike_gateway_host_is_not_first_party():
     provider = AnthropicProvider(api_key="test-key", base_url="https://api.anthropic.com.gateway.example")
     assert provider._min_max_tokens == 0
     assert AnthropicProvider(api_key="test-key")._min_max_tokens == 16000
+
+
+def _tollfree_provider(tmp_path, **kwargs):
+    from promptheus.providers import TollfreeProvider
+
+    provider = TollfreeProvider(api_key="test-key", **kwargs)
+    provider._endpoint_cache_path = tmp_path / "endpoint_cache.json"
+    provider._endpoint_cache = {}
+    provider.client = Mock()
+    provider.client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=_QUESTION_JSON))],
+        usage=None,
+    )
+    return provider
+
+
+def test_tollfree_defaults_to_local_service():
+    from promptheus.providers import TollfreeProvider
+
+    provider = TollfreeProvider(api_key="test-key")
+    assert str(provider.client.base_url).rstrip("/") == "http://127.0.0.1:8096/v1"
+    assert provider.client.timeout == 360
+
+
+def test_tollfree_uses_chat_only_with_json_schema_and_token_floor(tmp_path):
+    """tollfree serves only Chat Completions and rejects json_object, so never try Responses."""
+    from promptheus.constants import ANTHROPIC_MIN_MAX_TOKENS
+
+    provider = _tollfree_provider(tmp_path)
+
+    assert provider.generate_questions("Write a post", "system") == {"task_type": "generation", "questions": []}
+    provider.client.responses.create.assert_not_called()
+    kwargs = provider.client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == "claude/sonnet-5-5"
+    assert kwargs["response_format"]["type"] == "json_schema"
+    assert kwargs["max_tokens"] == ANTHROPIC_MIN_MAX_TOKENS
+
+
+def test_tollfree_error_does_not_switch_to_responses(tmp_path):
+    provider = _tollfree_provider(tmp_path)
+    provider.client.chat.completions.create.side_effect = _BadRequest("max_tokens: must be a positive integer")
+
+    with pytest.raises(ProviderAPIError):
+        provider._generate_text("prompt", "system")
+    provider.client.responses.create.assert_not_called()
+
+
+def test_provider_factory_tollfree(monkeypatch):
+    from promptheus.providers import TollfreeProvider
+
+    monkeypatch.setenv("PROMPTHEUS_PROVIDER", "tollfree")
+    monkeypatch.setenv("TOLLFREE_API_KEY", "test-key")
+    monkeypatch.setenv("TOLLFREE_MODEL", "codex/gpt-5.6-luna")
+    config = Config()
+
+    provider = get_provider("tollfree", config)
+    assert isinstance(provider, TollfreeProvider)
+    assert provider.model_name == "codex/gpt-5.6-luna"

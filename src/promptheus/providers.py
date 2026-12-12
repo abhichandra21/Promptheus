@@ -609,6 +609,9 @@ class OpenAICompatibleProvider(LLMProvider):
 
     PROVIDER_LABEL = "OpenAI"
     # Endpoint preference is learned per model at runtime; no hardcoded prefixes.
+    # True for servers that have only Chat Completions, so the Responses API is never tried.
+    _chat_only: bool = False
+    _min_max_tokens: int = 0
 
     def __init__(
         self,
@@ -662,7 +665,7 @@ class OpenAICompatibleProvider(LLMProvider):
             _append_json_instruction(prompt) if json_mode else prompt,
         )
 
-        limit = max_tokens or DEFAULT_REFINEMENT_MAX_TOKENS
+        limit = max(max_tokens or DEFAULT_REFINEMENT_MAX_TOKENS, self._min_max_tokens)
 
         response_mode = "chat"
 
@@ -734,6 +737,8 @@ class OpenAICompatibleProvider(LLMProvider):
             raise RuntimeError("Failed to invoke Responses API with provided parameters")
 
         def _prefer_responses_first() -> bool:
+            if self._chat_only:
+                return False
             if preferred_mode == "responses":
                 return True
             if preferred_mode == "chat":
@@ -762,7 +767,9 @@ class OpenAICompatibleProvider(LLMProvider):
                 "unrecognized request argument",
                 "unsupported parameter",
             )
-            if response_mode == "responses" or any(trigger in lower_msg for trigger in fallback_triggers):
+            if not self._chat_only and (
+                response_mode == "responses" or any(trigger in lower_msg for trigger in fallback_triggers)
+            ):
                 logger.info("%s API rejected initial endpoint; retrying via alternate endpoint", self._provider_label)
                 try:
                     if response_mode == "responses":
@@ -936,6 +943,32 @@ class GLMProvider(OpenAICompatibleProvider):
             model_name=model_name,
             base_url=base_url or self.DEFAULT_BASE_URL,
             provider_label="GLM",
+        )
+
+
+class TollfreeProvider(OpenAICompatibleProvider):
+    """tollfree: a local service that answers through the owner's Claude or ChatGPT subscription.
+
+    It serves only Chat Completions, takes JSON output only as json_schema, and needs
+    model ids with a provider prefix (claude/sonnet-5-5, codex/gpt-5.6-luna).
+    A failed call fails; nothing here falls back to a paid provider.
+    """
+
+    DEFAULT_BASE_URL = "http://127.0.0.1:8096/v1"
+    # tollfree queues a call for up to 60 s, then lets it run for up to 300 s (its defaults).
+    TIMEOUT_SECONDS = 360
+    _chat_only = True
+    # tollfree enforces max_tokens on Claude, and Claude 5.5 models always think, so the
+    # Anthropic floor applies here too. codex treats max_tokens as a hint.
+    _min_max_tokens = ANTHROPIC_MIN_MAX_TOKENS
+
+    def __init__(self, api_key: str, model_name: str = "claude/sonnet-5-5", base_url: Optional[str] = None) -> None:
+        super().__init__(
+            api_key=api_key,
+            model_name=model_name,
+            base_url=base_url or self.DEFAULT_BASE_URL,
+            timeout=self.TIMEOUT_SECONDS,
+            provider_label="tollfree",
         )
 
 
@@ -1154,6 +1187,12 @@ def get_provider(provider_name: str, config: Config, model_name: Optional[str] =
             model_name=model_to_use,
             base_url=provider_config.get("base_url"),
         )
+    if provider_name == "tollfree":
+        return TollfreeProvider(
+            api_key=provider_config["api_key"],
+            model_name=model_to_use,
+            base_url=provider_config.get("base_url"),
+        )
     raise ValueError(f"Unknown provider: {provider_name}")
 
 
@@ -1214,4 +1253,5 @@ __all__ = [
     "QwenProvider",
     "GLMProvider",
     "OpenRouterProvider",
+    "TollfreeProvider",
 ]

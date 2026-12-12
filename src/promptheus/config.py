@@ -81,6 +81,7 @@ SUPPORTED_PROVIDER_IDS = (
     "qwen",
     "glm",
     "openrouter",
+    "tollfree",
 )
 
 
@@ -418,6 +419,11 @@ class Config:
             return (
                 "To use OpenRouter, add OPENROUTER_API_KEY to your .env file.\n"
                 "Get your API key at: https://openrouter.ai/keys"
+            )
+        if self.provider == "tollfree":
+            return (
+                "To use tollfree, add TOLLFREE_API_KEY to your .env file (the key in tollfree's api_key_file).\n"
+                "tollfree listens on http://127.0.0.1:8096/v1; set TOLLFREE_BASE_URL if it is elsewhere."
             )
         return "Set the appropriate API key for the selected provider."
 
