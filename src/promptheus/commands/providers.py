@@ -37,6 +37,11 @@ def get_provider_models(provider_name: str, config: Config, filter_text_only: bo
             error_msg = sanitize_error_message(str(exc))
             return [], f"Error fetching models from OpenRouter API: {error_msg}"
 
+    # tollfree is a private local service that models.dev does not list; use the registry's ids.
+    if provider_name == "tollfree":
+        provider_info = config._ensure_provider_config().get("providers", {}).get("tollfree", {})
+        return list(provider_info.get("example_models", [])), None
+
     # For other providers, use models.dev service
     try:
         models = get_sync_models_for_provider(provider_name, filter_text_only)

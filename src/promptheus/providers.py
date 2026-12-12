@@ -955,8 +955,9 @@ class TollfreeProvider(OpenAICompatibleProvider):
     """
 
     DEFAULT_BASE_URL = "http://127.0.0.1:8096/v1"
-    # tollfree queues a call for up to 60 s, then lets it run for up to 300 s (its defaults).
-    TIMEOUT_SECONDS = 360
+    # tollfree queues a call for up to 60 s, then lets it run for up to 300 s (its defaults),
+    # and answers 504 at that deadline; the margin lets that answer arrive.
+    TIMEOUT_SECONDS = 390
     _chat_only = True
     # tollfree enforces max_tokens on Claude, and Claude 5.5 models always think, so the
     # Anthropic floor applies here too. codex treats max_tokens as a hint.
@@ -969,7 +970,18 @@ class TollfreeProvider(OpenAICompatibleProvider):
             base_url=base_url or self.DEFAULT_BASE_URL,
             timeout=self.TIMEOUT_SECONDS,
             provider_label="tollfree",
+            # An SDK retry after a timeout re-runs the whole generation on the subscription.
+            max_retries=0,
         )
+
+    def _generate_question_json(
+        self,
+        prompt: str,
+        system_instruction: str,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        # tollfree rejects json_object, so a schema rejection is final: no plain-JSON retry.
+        return self._generate_text(prompt, system_instruction, json_mode=True, max_tokens=max_tokens)
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):

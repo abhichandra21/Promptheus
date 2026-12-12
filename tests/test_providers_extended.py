@@ -798,7 +798,7 @@ def test_tollfree_defaults_to_local_service():
 
     provider = TollfreeProvider(api_key="test-key")
     assert str(provider.client.base_url).rstrip("/") == "http://127.0.0.1:8096/v1"
-    assert provider.client.timeout == 360
+    assert provider.client.timeout == TollfreeProvider.TIMEOUT_SECONDS
 
 
 def test_tollfree_uses_chat_only_with_json_schema_and_token_floor(tmp_path):
@@ -835,3 +835,30 @@ def test_provider_factory_tollfree(monkeypatch):
     provider = get_provider("tollfree", config)
     assert isinstance(provider, TollfreeProvider)
     assert provider.model_name == "codex/gpt-5.6-luna"
+
+
+def test_tollfree_client_does_not_retry_and_outlasts_tollfree_deadline():
+    """An SDK retry re-runs the whole generation on the subscription."""
+    provider = TollfreeProvider(api_key="test-key")
+    assert provider.client.max_retries == 0
+    assert provider.client.timeout > 360
+
+
+def test_tollfree_schema_rejection_is_not_retried_as_json_object(tmp_path):
+    """tollfree rejects json_object, so a schema 400 must surface instead of downgrading."""
+    provider = _tollfree_provider(tmp_path)
+    provider.client.chat.completions.create.side_effect = _BadRequest("response_format: invalid JSON schema")
+
+    with pytest.raises(ProviderAPIError):
+        provider.generate_questions("Write a post", "system")
+    assert provider.client.chat.completions.create.call_count == 1
+    assert provider._question_schema_enabled is True
+
+
+def test_tollfree_model_listing_uses_registry_ids():
+    """models.dev does not list tollfree; list-models and MCP must not report an error."""
+    from promptheus.commands.providers import get_provider_models
+
+    models, error = get_provider_models("tollfree", Config())
+    assert error is None
+    assert "claude/sonnet-5-5" in models

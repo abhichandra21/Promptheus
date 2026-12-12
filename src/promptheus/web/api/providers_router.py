@@ -307,6 +307,20 @@ async def get_provider_models(provider_id: str, include_nontext: bool = False, f
                 error_msg = sanitize_error_message(str(e))
                 raise HTTPException(status_code=500, detail=f"Failed to fetch models from OpenRouter API: {error_msg}")
 
+        # tollfree is a private local service that models.dev does not list; use the registry's ids.
+        if provider_id == "tollfree":
+            models = list(provider_config.get('example_models', []))
+            current_model = app_config.get_model() if app_config.provider == provider_id else provider_config.get('default_model')
+            return ModelsResponseWithFilter(
+                provider_id=provider_id,
+                models=models,
+                current_model=current_model,
+                text_generation_models=models,
+                all_models=models,
+                refinement_models=models,
+                cache_last_updated=None
+            )
+
         # For other providers, use models.dev service
         service = get_service()
 
