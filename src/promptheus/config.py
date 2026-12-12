@@ -422,8 +422,10 @@ class Config:
             )
         if self.provider == "tollfree":
             return (
-                "To use tollfree, add TOLLFREE_API_KEY to your .env file (the key in tollfree's api_key_file).\n"
-                "tollfree listens on http://127.0.0.1:8096/v1; set TOLLFREE_BASE_URL if it is elsewhere."
+                "tollfree lets Promptheus use your Claude or ChatGPT subscription instead of a paid API key.\n"
+                "It is a separate program you run yourself: https://github.com/abhichandra21/tollfree\n"
+                "Once it is running, add TOLLFREE_API_KEY (the key from tollfree's key file) to your .env file.\n"
+                "Promptheus expects it at http://127.0.0.1:8096/v1; set TOLLFREE_BASE_URL if it is elsewhere."
             )
         return "Set the appropriate API key for the selected provider."
 

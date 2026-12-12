@@ -114,7 +114,7 @@
       }
     },
     "tollfree": {
-      "display_name": "tollfree (subscription)",
+      "display_name": "tollfree (your Claude or ChatGPT plan)",
       "default_model": "claude/sonnet-5-5",
       "tiers": {
         "fast": "claude/haiku-5-5",

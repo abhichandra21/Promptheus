@@ -59,13 +59,29 @@ Promptheus analyzes your prompts and refines them with:
 | **Alibaba Qwen** | qwen-max, qwen-plus | [DashScope](https://dashscope.aliyun.com) |
 | **Zhipu GLM** | glm-4-plus, glm-4-air | [Console](https://open.bigmodel.cn) |
 | **OpenRouter** | openrouter/auto (auto-routing) | [Dashboard](https://openrouter.ai) |
-| **tollfree** | claude/sonnet-5-5, claude/haiku-5-5, codex/gpt-5.6-luna | [tollfree](https://github.com/abhichandra21/tollfree) |
+| **tollfree** (your Claude or ChatGPT plan) | claude/sonnet-5-5, claude/haiku-5-5, codex/gpt-5.6-luna | [See below](#use-your-claude-or-chatgpt-subscription-tollfree) |
 
-tollfree is a local service that answers through your own Claude or ChatGPT subscription.
-Set `TOLLFREE_API_KEY`, then pick it with `PROMPTHEUS_PROVIDER=tollfree` or `--provider tollfree`.
-Promptheus calls `http://127.0.0.1:8096/v1`; set `TOLLFREE_BASE_URL` if tollfree is elsewhere.
-tollfree only listens on loopback, so from another machine forward the port: `ssh -N -L 8096:127.0.0.1:8096 <host>`.
-A failed tollfree call fails; Promptheus never falls back to a paid provider.
+### Use your Claude or ChatGPT subscription (tollfree)
+
+Every other provider above bills you per call through an API key.
+If you already pay for Claude Pro or ChatGPT, tollfree lets Promptheus use that plan instead, at no extra cost.
+
+[tollfree](https://github.com/abhichandra21/tollfree) is a separate, small program you run yourself.
+It looks like the OpenAI API to Promptheus, and it answers each request by running the official `claude` or `codex` command-line tool, signed in to your own plan.
+It is for one person using their own subscription on their own machine.
+
+Setup:
+
+1. Install and start tollfree by following [its README](https://github.com/abhichandra21/tollfree#installing-on-the-host). It needs Linux with systemd.
+2. Copy the key from tollfree's key file into your `.env` as `TOLLFREE_API_KEY`.
+3. Choose it: `PROMPTHEUS_PROVIDER=tollfree` in `.env`, or `--provider tollfree` on one command.
+4. Check it: `promptheus validate --providers tollfree --test-connection`.
+
+Things to know:
+
+- Model names start with the tool that serves them: `claude/sonnet-5-5` (the default), `claude/haiku-5-5`, `codex/gpt-5.6-luna`. Pick one with `--model` or `TOLLFREE_MODEL`.
+- Promptheus expects tollfree at `http://127.0.0.1:8096/v1`. tollfree only accepts connections from its own machine, so if it runs on another computer, forward the port first: `ssh -N -L 8096:127.0.0.1:8096 <that-computer>`. Use `TOLLFREE_BASE_URL` for any other address.
+- When your plan's usage limit is reached, tollfree refuses new calls until the limit resets, and Promptheus shows that error. It never switches to a paid API on its own.
 
 OpenRouter integration in Promptheus is optimized around the `openrouter/auto` routing model:
 - Model listing is intentionally minimal: Promptheus does not expose your full OpenRouter account catalog.
