@@ -862,3 +862,52 @@ def test_tollfree_model_listing_uses_registry_ids():
     models, error = get_provider_models("tollfree", Config())
     assert error is None
     assert "claude/sonnet-5-5" in models
+
+
+def test_web_tollfree_models_keep_configured_model_and_tiers(monkeypatch):
+    """Load All Models must not drop a TOLLFREE_MODEL outside the registry, or the UI switches model."""
+    from fastapi.testclient import TestClient
+    from promptheus.web.server import app
+
+    monkeypatch.setenv("PROMPTHEUS_PROVIDER", "tollfree")
+    monkeypatch.setenv("TOLLFREE_API_KEY", "test-key")
+    monkeypatch.setenv("TOLLFREE_MODEL", "claude/custom-model")
+
+    body = TestClient(app).get("/api/providers/tollfree/models", params={"fetch_all": True}).json()
+    assert body["current_model"] == "claude/custom-model"
+    assert body["models"][0] == "claude/custom-model"
+    assert body["tiers"]["balanced"] == "claude/sonnet-5-5"
+
+
+@pytest.mark.parametrize("cls", [TollfreeProvider, GroqProvider])
+def test_missing_key_is_rejected_instead_of_borrowing_openai_key(monkeypatch, cls):
+    """The OpenAI SDK fills in OPENAI_API_KEY for api_key=None, which would send it to another service."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-key")
+
+    with pytest.raises(ValueError, match="No API key"):
+        cls(api_key=None)
+
+
+def test_web_settings_list_save_and_validate_tollfree(monkeypatch):
+    """The web Settings page must offer tollfree, accept its key, and check the key without a generation."""
+    from fastapi.testclient import TestClient
+    from promptheus.web.api import settings_router
+    from promptheus.web.server import app
+
+    monkeypatch.setattr(settings_router, "find_and_load_dotenv", lambda: None)  # never write a real .env
+    monkeypatch.setenv("TOLLFREE_API_KEY", "old-key")
+    client = TestClient(app)
+
+    settings = client.get("/api/settings").json()["settings"]
+    provider_setting = next(s for s in settings if s["key"] == "PROMPTHEUS_PROVIDER")
+    assert "tollfree" in provider_setting["options"]
+    assert any(s["key"] == "TOLLFREE_API_KEY" for s in settings)
+
+    assert client.post("/api/settings", json={"key": "TOLLFREE_API_KEY", "value": "new-key"}).status_code == 200
+
+    listed = []
+    monkeypatch.setattr(TollfreeProvider, "get_available_models", lambda self: listed.append(1) or ["claude/sonnet-5-5"])
+    monkeypatch.setattr(TollfreeProvider, "light_refine", lambda self, *a, **k: pytest.fail("validation ran a generation"))
+    result = client.post("/api/settings/validate", json={"provider": "tollfree", "api_key": "new-key"}).json()
+    assert result["valid"] is True, result
+    assert listed

@@ -309,8 +309,9 @@ async def get_provider_models(provider_id: str, include_nontext: bool = False, f
 
         # tollfree is a private local service that models.dev does not list; use the registry's ids.
         if provider_id == "tollfree":
-            models = list(provider_config.get('example_models', []))
             current_model = app_config.get_model() if app_config.provider == provider_id else provider_config.get('default_model')
+            # The configured model goes first, so the UI keeps it selected after "Load All Models".
+            models = list(dict.fromkeys([current_model, *provider_config.get('example_models', [])]))
             return ModelsResponseWithFilter(
                 provider_id=provider_id,
                 models=models,
@@ -318,6 +319,7 @@ async def get_provider_models(provider_id: str, include_nontext: bool = False, f
                 text_generation_models=models,
                 all_models=models,
                 refinement_models=models,
+                tiers=provider_config.get("tiers", {}),
                 cache_last_updated=None
             )
 

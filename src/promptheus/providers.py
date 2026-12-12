@@ -629,6 +629,11 @@ class OpenAICompatibleProvider(LLMProvider):
     ) -> None:
         from openai import OpenAI
 
+        # The OpenAI SDK fills in OPENAI_API_KEY when api_key is None, which would send
+        # that key to whatever service this provider points at.
+        if not api_key:
+            raise ValueError(f"No API key set for {provider_label or self.PROVIDER_LABEL}")
+
         client_kwargs: Dict[str, Any] = {
             "api_key": api_key,
             "timeout": timeout,
