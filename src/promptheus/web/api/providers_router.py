@@ -1,17 +1,16 @@
 """Providers API router for Promptheus Web UI."""
-import json
 import logging
 import os
 from datetime import datetime
-from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from promptheus.config import Config, MODEL_TIERS
+from promptheus.config import COMPATIBLE, Config, MODEL_TIERS
 from promptheus.providers import get_available_providers, validate_provider, get_provider
 from promptheus.models_dev_service import get_service
+from promptheus.web.api import settings_router
 from promptheus.utils import sanitize_error_message, get_user_email, get_device_category
 
 router = APIRouter()
@@ -59,6 +58,7 @@ class ModelSelection(BaseModel):
 class ProvidersResponse(BaseModel):
     current_provider: str
     current_model: str
+    connection_revision: str
     available_providers: List[ProviderInfo]
     cache_last_updated: Optional[str] = None
 
@@ -76,13 +76,6 @@ def _recommended_models(provider_config: Dict[str, Any], current_model: Optional
     if current_model and current_model not in models:
         models.append(current_model)
     return models
-
-
-def load_providers_config() -> Dict[str, Any]:
-    """Load providers configuration from providers.json."""
-    providers_json_path = Path(__file__).parent.parent.parent / "providers.json"
-    with open(providers_json_path, 'r') as f:
-        return json.load(f)
 
 
 async def get_models_for_provider(provider_id: str) -> List[str]:
@@ -103,7 +96,7 @@ async def get_providers():
     """Get available providers and current selection."""
     try:
         app_config = Config()
-        providers_config = load_providers_config()
+        providers_config = app_config._ensure_provider_config()
         service = get_service()
 
         # Get available providers
@@ -115,7 +108,9 @@ async def get_providers():
 
             # For most providers, use models.dev for model listing. OpenRouter is handled
             # separately since models.dev does not track its aggregated catalog.
-            if provider_id == "openrouter":
+            if provider_id == COMPATIBLE:
+                models = app_config.compatible_models()
+            elif provider_id == "openrouter":
                 models = provider_config.get("example_models") or ["openrouter/auto"]
             elif provider_config.get("tiers"):
                 current = app_config.get_model() if app_config.provider == provider_id else None
@@ -143,6 +138,7 @@ async def get_providers():
         return ProvidersResponse(
             current_provider=app_config.provider or "google",
             current_model=app_config.get_model(),
+            connection_revision=settings_router.current_revision(),
             available_providers=provider_infos,
             cache_last_updated=cache_last_updated
         )
@@ -163,6 +159,7 @@ async def select_provider(selection: ProviderSelection, request: Request):
             from promptheus.config import find_and_load_dotenv
 
             env_path = find_and_load_dotenv()
+            settings_router.preserve_legacy_preset(env_path)
             if env_path:
                 try:
                     unset_key(env_path, "PROMPTHEUS_PROVIDER")
@@ -195,22 +192,25 @@ async def select_provider(selection: ProviderSelection, request: Request):
         app_config.set_provider(selection.provider_id)
 
         # Get the default model for this provider and set it
-        providers_config = load_providers_config()
+        providers_config = app_config._ensure_provider_config()
         provider_config = providers_config.get('providers', {}).get(selection.provider_id, {})
         default_model = provider_config.get('default_model', '')
 
         # Force OpenRouter to use auto-routing and keep envs in sync
         if selection.provider_id == "openrouter":
             default_model = "openrouter/auto"
-        elif selection.provider_id == "tollfree" and app_config.get_provider_config().get("model"):
-            # Leave the subscription selection intact in both .env and the running process.
-            default_model = None
+        elif selection.provider_id == COMPATIBLE or (
+            selection.provider_id == "openai" and app_config.get_provider_config().get("model")
+        ):
+            # Choosing a connection must not overwrite its saved model.
+            default_model = ""
 
         # Persist the changes to environment
         from dotenv import set_key
         from promptheus.config import find_and_load_dotenv
 
         env_path = find_and_load_dotenv()
+        settings_router.preserve_legacy_preset(env_path)
         if env_path:
             set_key(env_path, "PROMPTHEUS_PROVIDER", selection.provider_id)
             # Set the model to the provider's default
@@ -278,7 +278,7 @@ async def get_provider_models(provider_id: str, include_nontext: bool = False, f
     """
     try:
         app_config = Config()
-        providers_config = load_providers_config()
+        providers_config = app_config._ensure_provider_config()
 
         # Validate provider exists
         if provider_id not in providers_config.get('providers', {}):
@@ -310,11 +310,9 @@ async def get_provider_models(provider_id: str, include_nontext: bool = False, f
                 error_msg = sanitize_error_message(str(e))
                 raise HTTPException(status_code=500, detail=f"Failed to fetch models from OpenRouter API: {error_msg}")
 
-        # tollfree is a private local service that models.dev does not list; use the registry's ids.
-        if provider_id == "tollfree":
-            current_model = app_config.get_model() if app_config.provider == provider_id else provider_config.get('default_model')
-            # The configured model goes first, so the UI keeps it selected after "Load All Models".
-            models = list(dict.fromkeys([current_model, *provider_config.get('example_models', [])]))
+        if provider_id == COMPATIBLE:
+            current_model = app_config.compatible_model()
+            models = app_config.compatible_models()
             return ModelsResponseWithFilter(
                 provider_id=provider_id,
                 models=models,
@@ -385,7 +383,7 @@ async def refresh_models_cache():
 @router.get("/providers/preflight", response_model=List[PreflightResult])
 async def preflight_providers():
     """Validate configured providers with a lightweight refinement call."""
-    config_data = load_providers_config()
+    config_data = Config()._ensure_provider_config()
     results: List[PreflightResult] = []
 
     for provider_id, provider_info in config_data.get("providers", {}).items():
@@ -406,8 +404,8 @@ async def preflight_providers():
         app_config = Config()
         try:
             app_config.set_provider(provider_id)
-            if provider_id == "tollfree":
-                configured_model = app_config.get_provider_config().get("model")
+            if provider_id == "openai" and provider_info.get("model_env"):
+                configured_model = os.getenv(provider_info["model_env"])
                 if configured_model:
                     app_config.set_model(configured_model)
         except Exception as exc:
@@ -453,7 +451,7 @@ async def select_model(selection: ModelSelection, request: Request):
     """Select a model for a specific provider."""
     try:
         app_config = Config()
-        providers_config = load_providers_config()
+        providers_config = app_config._ensure_provider_config()
 
         # Validate provider and model
         if selection.provider_id not in providers_config.get('providers', {}):
@@ -474,8 +472,10 @@ async def select_model(selection: ModelSelection, request: Request):
             except Exception:
                 # If API call fails, still allow the selection
                 pass
-        elif selection.provider_id != "tollfree":
-            # The private tollfree registry may include custom IDs absent from models.dev.
+        elif selection.provider_id == COMPATIBLE:
+            if selection.model not in app_config.compatible_models():
+                raise HTTPException(status_code=400, detail="Configure this model in OpenAI Compatible settings first.")
+        else:
             try:
                 models = await get_models_for_provider(selection.provider_id)
                 if selection.model not in models:
@@ -502,7 +502,8 @@ async def select_model(selection: ModelSelection, request: Request):
         model_env_key = provider_config.get('model_env')
         if model_env_key:
             os.environ[model_env_key] = selection.model
-        os.environ["PROMPTHEUS_MODEL"] = selection.model
+        else:
+            os.environ["PROMPTHEUS_MODEL"] = selection.model
 
         # Log successful user action
         logger.info(

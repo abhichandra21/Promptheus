@@ -59,34 +59,67 @@ Promptheus analyzes your prompts and refines them with:
 | **Alibaba Qwen** | qwen-max, qwen-plus | [DashScope](https://dashscope.aliyun.com) |
 | **Zhipu GLM** | glm-4-plus, glm-4-air | [Console](https://open.bigmodel.cn) |
 | **OpenRouter** | openrouter/auto (auto-routing) | [Dashboard](https://openrouter.ai) |
-| **tollfree** (your Claude or ChatGPT plan) | claude/sonnet-5-5, claude/haiku-5-5, codex/gpt-5.6-luna | [See below](#use-your-claude-or-chatgpt-subscription-tollfree) |
+| **OpenAI Compatible** | Your endpoint's model or a Claude or ChatGPT subscription | [Connection settings](#connect-an-openai-compatible-endpoint) |
 
-### Use your Claude or ChatGPT subscription (tollfree)
+### Connect an OpenAI-compatible endpoint
 
-Every other provider above bills you per call through an API key.
-If you already pay for Claude Pro or ChatGPT, tollfree lets Promptheus use that plan instead, at no extra cost.
+Open **Settings → OpenAI Compatible** and choose **Custom endpoint**.
+Enter the API base URL, the key issued by that service, and the exact model ID.
+For an endpoint at `https://example.com/v1/chat/completions`, enter `https://example.com/v1`.
+**Test connection** sends a short prompt to that model and may incur a charge.
+**Save and use** selects the connection without sending a prompt.
+The web UI saves settings to an existing `.env` file or keeps them for the current server session if there is no file.
+If your key comes from the shell, leaving the key field blank keeps that connection in memory and preserves the file.
 
-[tollfree](https://github.com/abhichandra21/tollfree) is a separate, small program you run yourself.
-It looks like the OpenAI API to Promptheus, and it answers each request by running the official `claude` or `codex` command-line tool, signed in to your own plan.
-It is for one person using their own subscription on their own machine.
+For the CLI or MCP server, set these values in your environment or `.env` and restart any running server.
 
-Setup:
+```dotenv
+PROMPTHEUS_PROVIDER=openai-compatible
+OPENAI_COMPATIBLE_PRESET=custom
+OPENAI_COMPATIBLE_BASE_URL=https://example.com/v1
+OPENAI_COMPATIBLE_API_KEY=your-endpoint-key
+OPENAI_COMPATIBLE_MODEL=your-model-id
+```
 
-1. Install and start tollfree by following [its README](https://github.com/abhichandra21/tollfree#installing-on-the-host). It needs Linux with systemd.
-2. Copy the key from tollfree's key file into your `.env` as `TOLLFREE_API_KEY`.
-3. Set `PROMPTHEUS_PROVIDER=tollfree` in `.env`.
-   For ChatGPT, also set `TOLLFREE_MODEL=codex/gpt-5.6-luna`.
-   The default is `claude/sonnet-5-5`.
-4. Run `promptheus validate --providers tollfree --test-connection` to check the configured model.
+The custom connection uses Chat Completions and requires all three values.
+It ignores `PROMPTHEUS_MODEL` and the native `OPENAI_*` settings such as `OPENAI_API_KEY`.
+You can override the configured model for one command with `--provider openai-compatible --model your-model-id`.
+In MCP, pass `provider="openai-compatible"` to use the same connection.
 
-For a single command, `--provider tollfree` ignores `TOLLFREE_MODEL` and uses the Claude default unless you also pass `--model`.
-For example, `promptheus --provider tollfree --model codex/gpt-5.6-luna "Draft an onboarding email"` uses ChatGPT.
+### Use your Claude or ChatGPT subscription
 
-Things to know:
+[Install and start tollfree](https://github.com/abhichandra21/tollfree#installing-on-the-host) on the machine where you are signed in to the Claude or Codex CLI.
+It runs locally and forwards requests through your subscription.
+If it runs on another machine, forward the port with `ssh -N -L 8096:127.0.0.1:8096 <host>`.
 
-- Model names start with the tool that serves them, such as `claude/haiku-5-5` or `codex/gpt-5.6-luna`.
-- Promptheus expects tollfree at `http://127.0.0.1:8096/v1`. tollfree only accepts connections from its own machine, so if it runs on another computer, forward the port first: `ssh -N -L 8096:127.0.0.1:8096 <that-computer>`. Use `TOLLFREE_BASE_URL` for any other address.
-- When your plan's usage limit is reached, tollfree refuses new calls until the limit resets, and Promptheus shows that error. It never switches to a paid API on its own.
+In **Settings → OpenAI Compatible**, choose **Claude or ChatGPT subscription (via tollfree)**.
+Enter the key from tollfree's key file and choose a model.
+Use `codex/gpt-5.6-luna` for ChatGPT or `claude/sonnet-5-5` or `claude/haiku-5-5` for Claude.
+**Test connection** checks the key by listing models without generating a prompt.
+Choose **Save and use** to activate the preset.
+
+For ChatGPT, use these settings in `.env`.
+
+```dotenv
+PROMPTHEUS_PROVIDER=openai-compatible
+OPENAI_COMPATIBLE_PRESET=tollfree
+TOLLFREE_BASE_URL=http://127.0.0.1:8096/v1
+TOLLFREE_API_KEY=your-tollfree-key
+TOLLFREE_MODEL=codex/gpt-5.6-luna
+```
+
+The local URL is the preset default.
+Use a full model ID for the preset, including when you pass `--model`.
+Tier names such as `fast` cannot select a subscription.
+The preset and custom endpoint keep separate keys, URLs, and models.
+Set `OPENAI_COMPATIBLE_PRESET=custom` to return to your custom endpoint.
+If you used the earlier standalone provider, replace `PROMPTHEUS_PROVIDER=tollfree` with the first two lines above and set an explicit `TOLLFREE_MODEL`.
+A failed request never falls back to a paid provider or a different subscription.
+
+Run `promptheus list-models --providers openai-compatible --all` to see the configured model and preset choices.
+Run `promptheus validate --providers openai-compatible --test-connection` to send a short prompt through the selected model.
+
+### OpenRouter
 
 OpenRouter integration in Promptheus is optimized around the `openrouter/auto` routing model:
 - Model listing is intentionally minimal: Promptheus does not expose your full OpenRouter account catalog.

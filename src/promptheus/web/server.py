@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,7 +20,7 @@ from promptheus.constants import VERSION, GITHUB_REPO
 from promptheus.web.api.prompt_router import router as prompt_router
 from promptheus.web.api.history_router import router as history_router
 from promptheus.web.api.providers_router import router as providers_router
-from promptheus.web.api.settings_router import router as settings_router
+from promptheus.web.api import settings_router
 from promptheus.web.api.questions_router import router as questions_router
 
 # Create FastAPI app with docs disabled (local tool, no need to expose schema)
@@ -43,11 +43,9 @@ app.add_middleware(
 )
 
 # Include API routers first (before static files to avoid conflicts)
-app.include_router(prompt_router, prefix="/api")
+for router in (prompt_router, providers_router, settings_router.router, questions_router):
+    app.include_router(router, prefix="/api", dependencies=[Depends(settings_router.check_connection)])
 app.include_router(history_router, prefix="/api")
-app.include_router(providers_router, prefix="/api")
-app.include_router(settings_router, prefix="/api")
-app.include_router(questions_router, prefix="/api")
 
 
 @app.get("/api/version")

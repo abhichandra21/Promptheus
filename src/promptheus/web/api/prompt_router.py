@@ -536,11 +536,6 @@ async def tweak_prompt(tweak_request: TweakRequest, request: Request):
             app_config.set_provider(tweak_request.provider)
         if tweak_request.model and tweak_request.model != LOAD_ALL_MODELS_SENTINEL:
             app_config.set_model(tweak_request.model)
-        elif tweak_request.provider == "tollfree":
-            # Older clients only send the provider. Its model determines the subscription.
-            configured_model = app_config.get_provider_config().get("model")
-            if configured_model:
-                app_config.set_model(configured_model)
 
         # Create provider instance - use detected provider, no hardcoded fallback
         provider_name = app_config.provider
@@ -645,6 +640,7 @@ async def stream_prompt(
     refine: bool = False,
     provider: Optional[str] = None,
     model: Optional[str] = None,
+    connection_revision: Optional[str] = None,
     style: str = "default"
 ):
     """Stream prompt refinement using Server-Sent Events (SSE)."""
@@ -653,6 +649,10 @@ async def stream_prompt(
 
     async def event_generator():
         try:
+            # Streaming starts after route dependencies have run. Recheck before sending.
+            from promptheus.web.api import settings_router
+            settings_router.check_connection(connection_revision)
+
             # Create configuration
             app_config = Config()
             if provider:

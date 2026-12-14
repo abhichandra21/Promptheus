@@ -113,24 +113,24 @@
         "max_output_tokens": 8192
       }
     },
-    "tollfree": {
-      "display_name": "tollfree (your Claude or ChatGPT plan)",
-      "default_model": "claude/sonnet-5-5",
-      "tiers": {
-        "fast": "claude/haiku-5-5",
-        "balanced": "claude/sonnet-5-5",
-        "best": "claude/sonnet-5-5"
-      },
-      "api_key_env": "TOLLFREE_API_KEY",
-      "model_env": "TOLLFREE_MODEL",
-      "base_url_env": "TOLLFREE_BASE_URL",
-      "api_key_url": "https://github.com/abhichandra21/tollfree",
-      "example_models": ["claude/sonnet-5-5", "claude/haiku-5-5", "codex/gpt-5.6-luna"],
-      "capabilities": {
-        "supports_json": true,
-        "supports_tools": false,
-        "supports_vision": false,
-        "max_output_tokens": 16000
+    "openai-compatible": {
+      "display_name": "OpenAI Compatible",
+      "default_model": "",
+      "api_key_env": "OPENAI_COMPATIBLE_API_KEY",
+      "model_env": "OPENAI_COMPATIBLE_MODEL",
+      "base_url_env": "OPENAI_COMPATIBLE_BASE_URL",
+      "presets": {
+        "tollfree": {
+          "display_name": "Claude or ChatGPT subscription (via tollfree)",
+          "api_key_env": "TOLLFREE_API_KEY",
+          "model_env": "TOLLFREE_MODEL",
+          "base_url_env": "TOLLFREE_BASE_URL",
+          "default_base_url": "http://127.0.0.1:8096/v1",
+          "api_key_url": "https://github.com/abhichandra21/tollfree",
+          "example_models": ["claude/sonnet-5-5", "claude/haiku-5-5", "codex/gpt-5.6-luna"],
+          "tiers": {"fast": "claude/haiku-5-5", "balanced": "claude/sonnet-5-5", "best": "claude/sonnet-5-5"},
+          "capabilities": {"supports_json": true, "supports_tools": false, "supports_vision": false, "max_output_tokens": 16000}
+        }
       }
     }
   }

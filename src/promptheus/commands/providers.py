@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.table import Table
 from rich import box
 
-from promptheus.config import Config, MODEL_TIERS
+from promptheus.config import COMPATIBLE, Config, MODEL_TIERS
 from promptheus.providers import get_provider, LLMProvider
 from promptheus.utils import sanitize_error_message
 from promptheus._provider_data import _select_test_model, _test_provider_connection
@@ -37,10 +37,9 @@ def get_provider_models(provider_name: str, config: Config, filter_text_only: bo
             error_msg = sanitize_error_message(str(exc))
             return [], f"Error fetching models from OpenRouter API: {error_msg}"
 
-    # tollfree is a private local service that models.dev does not list; use the registry's ids.
-    if provider_name == "tollfree":
-        provider_info = config._ensure_provider_config().get("providers", {}).get("tollfree", {})
-        return list(provider_info.get("example_models", [])), None
+    if provider_name == COMPATIBLE:
+        models = config.compatible_models()
+        return models, None if models else config.compatible_error()
 
     # For other providers, use models.dev service
     try:
@@ -64,12 +63,19 @@ def _print_model_tiers(config: Config, console: Console, provider_names: List[st
 
     for provider_name in provider_names:
         info = providers_data.get(provider_name, {})
+        if provider_name == COMPATIBLE:
+            continue
         # Providers without tiers (e.g. OpenRouter auto-routing) show their default as Balanced.
         tiers = info.get("tiers") or {"balanced": info.get("default_model", "-")}
         table.add_row(config.get_display_name(provider_name, info), *(tiers.get(tier, "-") for tier in MODEL_TIERS))
 
-    console.print(table)
-    console.print("[dim]Pick one with --model fast, --model balanced (the default) or --model best.[/dim]")
+    if table.row_count:
+        console.print(table)
+        console.print("[dim]Pick one with --model fast, --model balanced (the default) or --model best.[/dim]")
+    if COMPATIBLE in provider_names:
+        models = config.compatible_models()
+        console.print(f"OpenAI Compatible: {', '.join(models) or 'Set a model in Settings'}", markup=False)
+        console.print("[dim]Use an exact model ID with --model for this connection.[/dim]")
     console.print("[dim]Run 'promptheus list-models --all' to see every model.[/dim]")
     console.print()
 
@@ -219,9 +225,13 @@ def get_validation_data(config: Config, providers: Optional[List[str]] = None, t
             "configured": key_found,
             "api_key_status": "set" if key_found else f"missing_{keys[0] if keys else 'unknown'}"
         }
+        if name == COMPATIBLE:
+            error = config.compatible_error()
+            if error:
+                provider_result.update(configured=False, error=error)
 
         if test_connection:
-            if not key_found:
+            if not provider_result["configured"]:
                 provider_result["connection_test"] = "skipped"
             else:
                 connected, error = _test_provider_connection(name, config)
@@ -272,6 +282,11 @@ def validate_environment(config: Config, console: Console, test_connection: bool
         logger.debug("Provider %s: key_found=%s", name, key_found)
         status = "[green]✓ Ready[/green]" if key_found else "[red]✗ Not Configured[/red]"
         key_status = "[green]Set[/green]" if key_found else f"[dim]Missing {keys[0] if keys else 'N/A'}[/dim]"
+        if name == COMPATIBLE:
+            error = config.compatible_error()
+            if error:
+                key_found = False
+                status = f"[red]{error}[/red]"
 
         row = [display_name, status, key_status]
 

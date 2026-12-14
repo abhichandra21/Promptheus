@@ -23,7 +23,7 @@ from promptheus.constants import (
     DEFAULT_TWEAK_MAX_TOKENS,
     RESPONSES_API_TIMEOUT,
 )
-from promptheus.config import SUPPORTED_PROVIDER_IDS, resolve_model_tier
+from promptheus.config import COMPATIBLE, SUPPORTED_PROVIDER_IDS, compatible_error, resolve_model_tier
 from promptheus.utils import sanitize_error_message
 from promptheus.exceptions import ProviderAPIError
 
@@ -626,7 +626,7 @@ class OpenAICompatibleProvider(LLMProvider):
         provider_label: Optional[str] = None,
         responses_only_patterns: Optional[List[str]] = None,
         endpoint_cache_path: Optional[Path] = None,
-        **client_kwargs: Any,
+        **extra_options: Any,
     ) -> None:
         from openai import OpenAI
 
@@ -638,7 +638,7 @@ class OpenAICompatibleProvider(LLMProvider):
         client_kwargs: Dict[str, Any] = {
             "api_key": api_key,
             "timeout": timeout,
-            **client_kwargs,
+            **extra_options,
         }
         if base_url:
             client_kwargs["base_url"] = base_url
@@ -760,7 +760,8 @@ class OpenAICompatibleProvider(LLMProvider):
             else:
                 response_mode = "chat"
                 response = _call_chat()
-                self._record_endpoint_choice("chat")
+                if not self._chat_only:
+                    self._record_endpoint_choice("chat")
         except Exception as first_exc:  # pragma: no cover - network failures
             sanitized_first = sanitize_error_message(str(first_exc))
             lower_msg = sanitized_first.lower()
@@ -957,7 +958,33 @@ class GLMProvider(OpenAICompatibleProvider):
         )
 
 
-class TollfreeProvider(OpenAICompatibleProvider):
+class CompatibleChatProvider(OpenAICompatibleProvider):
+    """An explicitly configured Chat Completions endpoint."""
+
+    _chat_only = True
+    _reject_truncated = True
+
+    def __init__(self, api_key: str, model_name: str = "", *, base_url: str, **kwargs: Any) -> None:
+        from openai import DefaultHttpxClient
+
+        if not api_key or not api_key.strip():
+            raise ValueError("No API key set for the compatible endpoint")
+        if not base_url or not base_url.strip() or not model_name.strip():
+            raise ValueError("Set both the compatible endpoint URL and model")
+        super().__init__(
+            api_key=api_key,
+            model_name=model_name,
+            base_url=base_url,
+            provider_label=kwargs.pop("provider_label", "OpenAI Compatible"),
+            http_client=DefaultHttpxClient(follow_redirects=False),
+            **kwargs,
+        )
+        # The SDK also reads native OpenAI account identifiers from the environment.
+        self.client.organization = None
+        self.client.project = None
+
+
+class TollfreeProvider(CompatibleChatProvider):
     """tollfree: a local service that answers through the owner's Claude or ChatGPT subscription.
 
     It serves only Chat Completions, takes JSON output only as json_schema, and needs
@@ -969,8 +996,6 @@ class TollfreeProvider(OpenAICompatibleProvider):
     # tollfree queues a call for up to 60 s, then lets it run for up to 300 s (its defaults),
     # and answers 504 at that deadline; the margin lets that answer arrive.
     TIMEOUT_SECONDS = 390
-    _chat_only = True
-    _reject_truncated = True
     # tollfree enforces max_tokens on Claude, and Claude 5.5 models always think, so the
     # Anthropic floor applies here too. codex treats max_tokens as a hint.
     _min_max_tokens = ANTHROPIC_MIN_MAX_TOKENS
@@ -1158,6 +1183,14 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         return ["openrouter/auto"]
 
 
+def create_compatible_provider(info: Dict[str, Any], settings: Dict[str, Any], model: str) -> CompatibleChatProvider:
+    error = compatible_error(info, settings, model)
+    if error:
+        raise ValueError(error)
+    adapter = TollfreeProvider if info["preset"] == "tollfree" else CompatibleChatProvider
+    return adapter(api_key=settings["api_key"], model_name=model, base_url=settings["base_url"])
+
+
 def get_provider(provider_name: str, config: Config, model_name: Optional[str] = None) -> LLMProvider:
     """Factory function to get the appropriate provider."""
     if provider_name == "gemini":
@@ -1170,7 +1203,7 @@ def get_provider(provider_name: str, config: Config, model_name: Optional[str] =
         else:
             # The active provider's model may belong to a different service.
             model_name = provider_config.get("model") or provider_info.get("default_model")
-    model_to_use = resolve_model_tier(provider_info, model_name)
+    model_to_use = resolve_model_tier(provider_info, model_name) or ""
     responses_only_patterns = provider_config.get("responses_only_patterns", [])
 
     # OpenRouter should always rely on its auto-routing model to avoid per-model permission errors
@@ -1219,12 +1252,8 @@ def get_provider(provider_name: str, config: Config, model_name: Optional[str] =
             model_name=model_to_use,
             base_url=provider_config.get("base_url"),
         )
-    if provider_name == "tollfree":
-        return TollfreeProvider(
-            api_key=provider_config["api_key"],
-            model_name=model_to_use,
-            base_url=provider_config.get("base_url"),
-        )
+    if provider_name == COMPATIBLE:
+        return create_compatible_provider(provider_info, provider_config, model_to_use)
     raise ValueError(f"Unknown provider: {provider_name}")
 
 
@@ -1240,14 +1269,9 @@ def get_available_providers(config) -> Dict[str, Any]:
         if not provider_info:
             continue
 
-        # Check if this provider has API key configured
-        api_key_env = provider_info.get("api_key_env")
-        keys = api_key_env if isinstance(api_key_env, list) else [api_key_env]
-        is_configured = any(os.getenv(key_env) for key_env in keys if key_env)
-        
         available_providers[provider_id] = {
             "name": provider_info.get("display_name", provider_info.get("name", provider_id.title())),
-            "available": is_configured,
+            "available": validate_provider(provider_id, config),
             "default_model": provider_info.get("default_model", "")
         }
     
@@ -1264,6 +1288,8 @@ def validate_provider(provider_id: str, config) -> bool:
     provider_info = config_data.get("providers", {}).get(provider_id)
     if not provider_info:
         return False
+    if provider_id == COMPATIBLE:
+        return not config.compatible_error()
 
     api_key_env = provider_info.get("api_key_env")
     if isinstance(api_key_env, list):
@@ -1285,5 +1311,6 @@ __all__ = [
     "QwenProvider",
     "GLMProvider",
     "OpenRouterProvider",
+    "CompatibleChatProvider",
     "TollfreeProvider",
 ]

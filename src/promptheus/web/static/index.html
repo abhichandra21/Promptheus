@@ -316,6 +316,34 @@
             </header>
 
             <div class="settings-content">
+                <form id="compatible-form" class="settings-category" method="post" hidden>
+                    <h3 class="settings-category-heading">OpenAI Compatible</h3>
+                    <div class="settings-item">
+                        <label class="settings-label" for="compatible-preset">Connection</label>
+                        <select class="settings-input" id="compatible-preset" required>
+                            <option value="custom">Custom endpoint</option>
+                            <option value="tollfree">Claude or ChatGPT subscription (via tollfree)</option>
+                        </select>
+                        <p class="settings-description" id="compatible-help"></p>
+                    </div>
+                    <div class="settings-item">
+                        <label class="settings-label" for="compatible-url">API base URL</label>
+                        <input class="settings-input" id="compatible-url" type="url" placeholder="https://example.com/v1" required>
+                    </div>
+                    <div class="settings-item">
+                        <label class="settings-label" for="compatible-key">API key</label>
+                        <input class="settings-input" id="compatible-key" type="password" autocomplete="new-password">
+                    </div>
+                    <div class="settings-item">
+                        <label class="settings-label" for="compatible-model">Model ID</label>
+                        <input class="settings-input" id="compatible-model" list="compatible-models" autocomplete="off" required>
+                        <datalist id="compatible-models"></datalist>
+                        <p class="settings-description" id="compatible-choices"></p>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm">Save and use</button>
+                    <button type="button" id="compatible-test" class="btn btn-secondary btn-sm">Test connection</button>
+                    <p class="settings-description" id="compatible-status" role="status"></p>
+                </form>
                 <!-- Settings Form Container -->
                 <div id="settings-form">
                     <!-- Settings form will be dynamically inserted here -->
@@ -446,6 +474,6 @@
         </div>
     </footer>
 
-    <script src="app.js?v=1791900000"></script>
+    <script src="app.js?v=1791900001"></script>
 </body>
 </html>

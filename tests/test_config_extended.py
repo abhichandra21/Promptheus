@@ -198,6 +198,32 @@ def test_manual_provider_ignores_global_model(monkeypatch, config):
     assert config.get_model() == provider_default
 
 
+@pytest.mark.parametrize("preset, prefix, model", [
+    ("custom", "OPENAI_COMPATIBLE", "local/chat"),
+    ("tollfree", "TOLLFREE", "codex/custom"),
+])
+def test_compatible_settings_stay_with_the_selected_endpoint(monkeypatch, preset, prefix, model):
+    monkeypatch.setenv("OPENAI_COMPATIBLE_PRESET", preset)
+    monkeypatch.setenv("PROMPTHEUS_MODEL", "unrelated")
+    monkeypatch.setenv("OPENAI_MODEL", "native")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_MODEL", "local/chat")
+    monkeypatch.setenv("TOLLFREE_MODEL", "codex/custom")
+    for name in ("OPENAI", "TOLLFREE", "OPENAI_COMPATIBLE"):
+        monkeypatch.setenv(f"{name}_API_KEY", name)
+        monkeypatch.setenv(f"{name}_BASE_URL", f"https://example.test/{name}/v1")
+    config = Config()
+    config.set_provider("openai-compatible")
+    assert config.validate()
+    assert config.get_model() == model
+    settings = config.get_provider_config()
+    assert settings["api_key"] == prefix
+    assert settings["base_url"] == f"https://example.test/{prefix}/v1"
+    monkeypatch.delenv(f"{prefix}_MODEL")
+    assert not config.validate()
+    config.set_model(model)
+    assert config.validate()
+
+
 def test_get_provider_config_google(monkeypatch, config):
     """Test getting provider configuration for Google."""
     monkeypatch.setenv("GEMINI_API_KEY", "AIza-test-key")
