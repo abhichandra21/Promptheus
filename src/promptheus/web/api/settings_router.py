@@ -333,29 +333,20 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                 # Try to initialize the provider with current configuration and provider-scoped model
                 provider = get_provider(provider_id, app_config, model_for_validation)
 
-                # Test with a simple prompt
-                test_prompt = "Validation ping"
-                validation_instruction = "Respond with 'OK'"
                 try:
                     if provider_id == "tollfree":
                         # Listing models checks the key without spending a generation on the subscription.
-                        provider.get_available_models()
+                        models_available = provider.get_available_models()
                     else:
-                        # Try to generate a response (this will validate the API key)
-                        response = provider.light_refine(
-                            prompt=test_prompt,
-                            system_instruction=validation_instruction
+                        provider.light_refine(
+                            prompt="Validation ping",
+                            system_instruction="Respond with 'OK'"
                         )
-
-                    # If we got here, the API key is valid
-                    models_available = []
-                    try:
-                        # Try to get available models if provider supports it
-                        if hasattr(provider, 'get_available_models'):
+                        try:
                             models_available = provider.get_available_models()
-                    except Exception:
-                        # Not all providers support this, so just continue
-                        pass
+                        except Exception:
+                            # Listing is optional once a generation has validated the key.
+                            models_available = []
 
                     # Log successful validation
                     logger.info(

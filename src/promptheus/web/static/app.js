@@ -101,7 +101,6 @@ class PromptheusApp {
         // Provider selection
         document.getElementById('provider-select').addEventListener('change', (e) => {
             this.selectProvider(e.target.value);
-            this.loadModelsForProvider(e.target.value);
 
             // Sync mobile provider dropdown and show indicator
             const providerSelectMobile = document.getElementById('provider-select-mobile');
@@ -133,7 +132,6 @@ class PromptheusApp {
                     providerSelect.value = e.target.value;
                 }
                 this.selectProvider(e.target.value);
-                this.loadModelsForProvider(e.target.value);
                 this.showSyncIndicator('provider-sync-indicator');
             });
         }
@@ -577,7 +575,18 @@ class PromptheusApp {
        PROMPT SUBMISSION & PROCESSING
        =================================================================== */
 
+    modelSelectionReady() {
+        const provider = document.getElementById('provider-select');
+        const model = document.getElementById('model-select');
+        if (provider.disabled || (provider.value === 'tollfree' && (model.disabled || !model.value))) {
+            this.showToast('error', 'Wait for the models to load or select the provider again.');
+            return false;
+        }
+        return true;
+    }
+
     async submitPrompt() {
+        if (!this.modelSelectionReady()) return;
         const promptInput = document.getElementById('prompt-input');
         const outputDiv = document.getElementById('output');
         const submitBtn = document.getElementById('submit-btn');
@@ -1462,16 +1471,16 @@ class PromptheusApp {
     }
 
     async selectProvider(providerId) {
+        const providerSelect = document.getElementById('provider-select');
+        const mobileProvider = document.getElementById('provider-select-mobile');
+        const modelSelect = document.getElementById('model-select');
+        providerSelect.disabled = true;
+        if (mobileProvider) mobileProvider.disabled = true;
+        modelSelect.disabled = true;
+        modelSelect.innerHTML = '<option value="">Loading models...</option>';
+        this.syncMobileModelDropdown(null, null, true);
         try {
             const payloadId = providerId || "";
-
-            if (!payloadId) {
-                const modelSelect = document.getElementById('model-select');
-                if (modelSelect) {
-                    modelSelect.innerHTML = '<option value="">Auto</option>';
-                    modelSelect.disabled = true;
-                }
-            }
 
             const response = await fetch(`${this.apiBaseUrl}/api/providers/select`, {
                 method: 'POST',
@@ -1488,19 +1497,24 @@ class PromptheusApp {
                     this.showToast('success', `Provider changed to ${data.current_provider}${data.available === false ? ' (key not set yet)' : ''}`);
                 }
                 // Persist selection in UI/state and reload models
-                const providerSelect = document.getElementById('provider-select');
-                if (providerSelect) {
-                    providerSelect.value = payloadId;
-                }
+                providerSelect.value = payloadId;
                 this.provider = payloadId || '';
-                await this.loadModelsForProvider(payloadId || data.current_provider || '');
-                this.updateCapabilitiesInfo(payloadId || data.current_provider || this.provider);
+                const selectedProvider = payloadId || data.current_provider || '';
+                // The cached default can belong to a different subscription.
+                if (selectedProvider === 'tollfree') delete this.cachedModels[selectedProvider];
+                await this.loadModelsForProvider(selectedProvider);
+                this.updateCapabilitiesInfo(selectedProvider);
             } else {
+                await this.loadProviders();
                 this.showToast('error', data.detail || 'Failed to change provider');
             }
         } catch (error) {
             console.error('Error selecting provider:', error);
+            await this.loadProviders();
             this.showToast('error', 'Network error: ' + error.message);
+        } finally {
+            providerSelect.disabled = false;
+            if (mobileProvider) mobileProvider.disabled = false;
         }
     }
 
@@ -2404,6 +2418,7 @@ class PromptheusApp {
 
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
+            if (!this.modelSelectionReady()) return;
             const tweakInstruction = document.getElementById('tweak-instruction').value.trim();
 
             if (!tweakInstruction) {
@@ -2417,13 +2432,15 @@ class PromptheusApp {
 
             try {
                 const provider = document.getElementById('provider-select').value;
+                const model = document.getElementById('model-select')?.value;
                 const response = await fetch(`${this.apiBaseUrl}/api/prompt/tweak`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         current_prompt: currentPrompt,
                         tweak_instruction: tweakInstruction,
-                        provider: provider || null
+                        provider: provider || null,
+                        model: model && model !== '__load_all__' ? model : null
                     })
                 });
 

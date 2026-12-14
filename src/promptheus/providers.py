@@ -611,6 +611,7 @@ class OpenAICompatibleProvider(LLMProvider):
     # Endpoint preference is learned per model at runtime; no hardcoded prefixes.
     # True for servers that have only Chat Completions, so the Responses API is never tried.
     _chat_only: bool = False
+    _reject_truncated: bool = False
     _min_max_tokens: int = 0
 
     def __init__(
@@ -827,6 +828,11 @@ class OpenAICompatibleProvider(LLMProvider):
             if not response.choices:
                 raise RuntimeError(f"{self._provider_label} API returned no choices")
             choice = response.choices[0]
+            if self._reject_truncated and getattr(choice, "finish_reason", None) == "length":
+                raise ProviderAPIError(
+                    f"{self._provider_label} response was truncated at max_tokens={limit}. "
+                    "Try a shorter prompt."
+                )
             message = getattr(choice, "message", None)
             text = _coerce_message_content(getattr(message, "content", None))
         if not text:
@@ -964,6 +970,7 @@ class TollfreeProvider(OpenAICompatibleProvider):
     # and answers 504 at that deadline; the margin lets that answer arrive.
     TIMEOUT_SECONDS = 390
     _chat_only = True
+    _reject_truncated = True
     # tollfree enforces max_tokens on Claude, and Claude 5.5 models always think, so the
     # Anthropic floor applies here too. codex treats max_tokens as a hint.
     _min_max_tokens = ANTHROPIC_MIN_MAX_TOKENS
@@ -1153,16 +1160,24 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
 def get_provider(provider_name: str, config: Config, model_name: Optional[str] = None) -> LLMProvider:
     """Factory function to get the appropriate provider."""
-    provider_config = config.get_provider_config()
+    if provider_name == "gemini":
+        provider_name = "google"
+    provider_config = config.get_provider_config(provider_name)
     provider_info = config._ensure_provider_config().get("providers", {}).get(provider_name, {})
-    model_to_use = resolve_model_tier(provider_info, model_name) or config.get_model()
+    if not model_name:
+        if config.provider == provider_name:
+            model_name = config.get_model()
+        else:
+            # The active provider's model may belong to a different service.
+            model_name = provider_config.get("model") or provider_info.get("default_model")
+    model_to_use = resolve_model_tier(provider_info, model_name)
     responses_only_patterns = provider_config.get("responses_only_patterns", [])
 
     # OpenRouter should always rely on its auto-routing model to avoid per-model permission errors
     if provider_name == "openrouter":
         model_to_use = "openrouter/auto"
 
-    if provider_name in ("google", "gemini"):
+    if provider_name == "google":
         return GeminiProvider(
             api_key=provider_config["api_key"],
             model_name=model_to_use,

@@ -367,6 +367,7 @@ class TweakRequest(BaseModel):
     current_prompt: str
     tweak_instruction: str
     provider: Optional[str] = None
+    model: Optional[str] = None
 
 
 class PromptResponse(BaseModel):
@@ -533,6 +534,13 @@ async def tweak_prompt(tweak_request: TweakRequest, request: Request):
         app_config = Config()
         if tweak_request.provider:
             app_config.set_provider(tweak_request.provider)
+        if tweak_request.model and tweak_request.model != LOAD_ALL_MODELS_SENTINEL:
+            app_config.set_model(tweak_request.model)
+        elif tweak_request.provider == "tollfree":
+            # Older clients only send the provider. Its model determines the subscription.
+            configured_model = app_config.get_provider_config().get("model")
+            if configured_model:
+                app_config.set_model(configured_model)
 
         # Create provider instance - use detected provider, no hardcoded fallback
         provider_name = app_config.provider

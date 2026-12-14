@@ -265,11 +265,13 @@ class Config:
         # 4. Default model from providers.json
         return provider_info.get("default_model", "")
 
-    def get_provider_config(self) -> Dict[str, Any]:
-        """Get provider-specific configuration."""
+    def get_provider_config(self, provider: Optional[str] = None) -> Dict[str, Any]:
+        """Read settings for the requested provider without changing the active selection."""
         config_data = self._ensure_provider_config()
-        provider = self.provider or next(iter(config_data.get("providers", {}) or ["google"]))
-        provider_info = config_data["providers"][provider]
+        provider = provider or self.provider or next(iter(config_data.get("providers", {}) or ["google"]))
+        provider_info = config_data["providers"].get(provider)
+        if provider_info is None:
+            raise ValueError(f"Unknown provider: {provider}")
 
         config = {}
 

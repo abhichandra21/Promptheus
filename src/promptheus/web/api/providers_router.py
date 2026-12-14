@@ -202,6 +202,9 @@ async def select_provider(selection: ProviderSelection, request: Request):
         # Force OpenRouter to use auto-routing and keep envs in sync
         if selection.provider_id == "openrouter":
             default_model = "openrouter/auto"
+        elif selection.provider_id == "tollfree" and app_config.get_provider_config().get("model"):
+            # Leave the subscription selection intact in both .env and the running process.
+            default_model = None
 
         # Persist the changes to environment
         from dotenv import set_key
@@ -403,6 +406,10 @@ async def preflight_providers():
         app_config = Config()
         try:
             app_config.set_provider(provider_id)
+            if provider_id == "tollfree":
+                configured_model = app_config.get_provider_config().get("model")
+                if configured_model:
+                    app_config.set_model(configured_model)
         except Exception as exc:
             results.append(PreflightResult(
                 provider_id=provider_id,
@@ -467,8 +474,8 @@ async def select_model(selection: ModelSelection, request: Request):
             except Exception:
                 # If API call fails, still allow the selection
                 pass
-        else:
-            # For other providers, validate using models.dev
+        elif selection.provider_id != "tollfree":
+            # The private tollfree registry may include custom IDs absent from models.dev.
             try:
                 models = await get_models_for_provider(selection.provider_id)
                 if selection.model not in models:

@@ -824,6 +824,47 @@ def test_tollfree_error_does_not_switch_to_responses(tmp_path):
     provider.client.responses.create.assert_not_called()
 
 
+def test_tollfree_rejects_truncated_completion(tmp_path):
+    provider = _tollfree_provider(tmp_path)
+    create = provider.client.chat.completions.create
+    choice = create.return_value.choices[0]
+    choice.finish_reason = "length"
+    choice.message.content = "A plausible but incomplete prompt"
+
+    with pytest.raises(ProviderAPIError, match="truncated"):
+        provider.light_refine("Write a post", "system")
+    create.assert_called_once()
+    provider.client.responses.create.assert_not_called()
+
+
+def test_tollfree_factory_rejects_only_openai_key(monkeypatch):
+    monkeypatch.setenv("PROMPTHEUS_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test")
+    monkeypatch.delenv("TOLLFREE_API_KEY", raising=False)
+
+    with patch("openai.OpenAI") as client:
+        with pytest.raises(ValueError, match="No API key set for tollfree"):
+            get_provider("tollfree", Config())
+        client.assert_not_called()
+
+
+def test_tollfree_factory_uses_requested_provider_settings(monkeypatch):
+    monkeypatch.setenv("PROMPTHEUS_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test")
+    monkeypatch.setenv("TOLLFREE_API_KEY", "tollfree-test")
+    monkeypatch.setenv("TOLLFREE_BASE_URL", "http://127.0.0.1:9096/v1")
+    monkeypatch.setenv("TOLLFREE_MODEL", "codex/custom")
+    config = Config()
+    config.set_model("openai-model")
+
+    provider = get_provider("tollfree", config)
+    assert provider.client.api_key == "tollfree-test"
+    assert str(provider.client.base_url).rstrip("/") == "http://127.0.0.1:9096/v1"
+    assert provider.model_name == "codex/custom"
+    assert config.provider == "openai"
+    assert config.get_model() == "openai-model"
+
+
 def test_provider_factory_tollfree(monkeypatch):
     from promptheus.providers import TollfreeProvider
 
@@ -835,6 +876,11 @@ def test_provider_factory_tollfree(monkeypatch):
     provider = get_provider("tollfree", config)
     assert isinstance(provider, TollfreeProvider)
     assert provider.model_name == "codex/gpt-5.6-luna"
+
+    config.set_provider("tollfree")
+    assert get_provider("tollfree", config).model_name == "claude/sonnet-5-5"
+    config.set_model("codex/gpt-5.6-luna")
+    assert get_provider("tollfree", config).model_name == "codex/gpt-5.6-luna"
 
 
 def test_tollfree_client_does_not_retry_and_outlasts_tollfree_deadline():
@@ -879,6 +925,54 @@ def test_web_tollfree_models_keep_configured_model_and_tiers(monkeypatch):
     assert body["tiers"]["balanced"] == "claude/sonnet-5-5"
 
 
+@pytest.mark.parametrize(
+    "model, expected",
+    [
+        ("codex/gpt-5.6-luna", "codex/gpt-5.6-luna"),
+        (None, "codex/custom"),
+        ("__load_all__", "codex/custom"),
+    ],
+)
+def test_web_tollfree_tweak_preserves_subscription(monkeypatch, model, expected):
+    from fastapi.testclient import TestClient
+    from promptheus.web.server import app
+
+    monkeypatch.setenv("TOLLFREE_API_KEY", "test-key")
+    monkeypatch.setenv("TOLLFREE_MODEL", "codex/custom")
+    payload = {"provider": "tollfree", "current_prompt": "Draft a letter", "tweak_instruction": "Make it formal"}
+    if model:
+        payload["model"] = model
+    with patch.object(TollfreeProvider, "tweak_prompt", autospec=True, return_value="Draft a formal letter") as tweak:
+        result = TestClient(app).post("/api/prompt/tweak", json=payload)
+    assert result.json()["success"]
+    assert tweak.call_args.args[0].model_name == expected
+
+
+def test_web_tollfree_switch_and_preflight_keep_subscription(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from promptheus.web.server import app
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("TOLLFREE_MODEL=codex/custom\n")
+    monkeypatch.setattr("promptheus.config.find_and_load_dotenv", lambda: env_path)
+    client = TestClient(app)
+    settings = {
+        "PROMPTHEUS_PROVIDER": "openai",
+        "TOLLFREE_API_KEY": "test-key",
+        "TOLLFREE_MODEL": "codex/custom",
+    }
+    with patch.dict(os.environ, settings, clear=True):
+        with patch.object(TollfreeProvider, "light_refine", autospec=True, return_value="OK") as refine:
+            results = client.get("/api/providers/preflight").json()
+        assert next(r for r in results if r["provider_id"] == "tollfree")["model_used"] == "codex/custom"
+        assert refine.call_args.args[0].model_name == "codex/custom"
+
+        assert client.post("/api/providers/select", json={"provider_id": "tollfree"}).status_code == 200
+        assert os.environ["TOLLFREE_MODEL"] == "codex/custom"
+        assert "TOLLFREE_MODEL=codex/custom" in env_path.read_text()
+        assert client.get("/api/providers/tollfree/models").json()["current_model"] == "codex/custom"
+
+
 @pytest.mark.parametrize("cls", [TollfreeProvider, GroqProvider])
 def test_missing_key_is_rejected_instead_of_borrowing_openai_key(monkeypatch, cls):
     """The OpenAI SDK fills in OPENAI_API_KEY for api_key=None, which would send it to another service."""
@@ -905,9 +999,16 @@ def test_web_settings_list_save_and_validate_tollfree(monkeypatch):
 
     assert client.post("/api/settings", json={"key": "TOLLFREE_API_KEY", "value": "new-key"}).status_code == 200
 
-    listed = []
-    monkeypatch.setattr(TollfreeProvider, "get_available_models", lambda self: listed.append(1) or ["claude/sonnet-5-5"])
+    list_models = Mock(return_value=["claude/sonnet-5-5"])
+    monkeypatch.setattr(TollfreeProvider, "get_available_models", list_models)
     monkeypatch.setattr(TollfreeProvider, "light_refine", lambda self, *a, **k: pytest.fail("validation ran a generation"))
     result = client.post("/api/settings/validate", json={"provider": "tollfree", "api_key": "new-key"}).json()
     assert result["valid"] is True, result
-    assert listed
+    list_models.assert_called_once()
+    assert result["models_available"] == ["claude/sonnet-5-5"]
+
+    list_models.reset_mock()
+    list_models.side_effect = RuntimeError("401 unauthorized")
+    result = client.post("/api/settings/validate", json={"provider": "tollfree", "api_key": "invalid"}).json()
+    assert result["valid"] is False
+    list_models.assert_called_once()

@@ -74,12 +74,17 @@ Setup:
 
 1. Install and start tollfree by following [its README](https://github.com/abhichandra21/tollfree#installing-on-the-host). It needs Linux with systemd.
 2. Copy the key from tollfree's key file into your `.env` as `TOLLFREE_API_KEY`.
-3. Choose it: `PROMPTHEUS_PROVIDER=tollfree` in `.env`, or `--provider tollfree` on one command.
-4. Check it: `promptheus validate --providers tollfree --test-connection`.
+3. Set `PROMPTHEUS_PROVIDER=tollfree` in `.env`.
+   For ChatGPT, also set `TOLLFREE_MODEL=codex/gpt-5.6-luna`.
+   The default is `claude/sonnet-5-5`.
+4. Run `promptheus validate --providers tollfree --test-connection` to check the configured model.
+
+For a single command, `--provider tollfree` ignores `TOLLFREE_MODEL` and uses the Claude default unless you also pass `--model`.
+For example, `promptheus --provider tollfree --model codex/gpt-5.6-luna "Draft an onboarding email"` uses ChatGPT.
 
 Things to know:
 
-- Model names start with the tool that serves them: `claude/sonnet-5-5` (the default), `claude/haiku-5-5`, `codex/gpt-5.6-luna`. Pick one with `--model` or `TOLLFREE_MODEL`.
+- Model names start with the tool that serves them, such as `claude/haiku-5-5` or `codex/gpt-5.6-luna`.
 - Promptheus expects tollfree at `http://127.0.0.1:8096/v1`. tollfree only accepts connections from its own machine, so if it runs on another computer, forward the port first: `ssh -N -L 8096:127.0.0.1:8096 <that-computer>`. Use `TOLLFREE_BASE_URL` for any other address.
 - When your plan's usage limit is reached, tollfree refuses new calls until the limit resets, and Promptheus shows that error. It never switches to a paid API on its own.
 
