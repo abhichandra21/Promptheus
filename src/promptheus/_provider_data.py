@@ -42,8 +42,13 @@ def _test_provider_connection(provider_name: str, config: Config) -> Tuple[bool,
         test_model = _select_test_model(provider_name, config)
         provider = get_provider(provider_name, config, model_name=test_model)
 
-        # Use a simple, low-cost prompt for testing
-        provider._generate_text("ping", "", max_tokens=8)
+        if provider_name == COMPATIBLE:
+            # Compatible endpoints reject truncated replies, so an 8-token ping would fail.
+            # Match the web Settings check instead.
+            provider.light_refine("Validation ping", "Respond with OK")
+        else:
+            # Use a simple, low-cost prompt for testing
+            provider._generate_text("ping", "", max_tokens=8)
         return True, ""
     except Exception as exc:
         if provider_name == "google" and "did not include text content" in str(exc):

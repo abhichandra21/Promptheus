@@ -15,7 +15,6 @@ from promptheus.providers import (
     GLMProvider,
     OpenRouterProvider,
     CompatibleChatProvider,
-    TollfreeProvider,
     get_provider,
     _parse_question_payload,
     _append_json_instruction,
@@ -780,10 +779,19 @@ def test_anthropic_lookalike_gateway_host_is_not_first_party():
     assert AnthropicProvider(api_key="test-key")._min_max_tokens == 16000
 
 
-def _tollfree_provider(tmp_path, **kwargs):
-    from promptheus.providers import TollfreeProvider
+def _subscription_connection():
+    settings = {
+        "PROMPTHEUS_PROVIDER": "openai-compatible",
+        "OPENAI_COMPATIBLE_PRESET": "tollfree",
+        "TOLLFREE_API_KEY": "test-key",
+        "TOLLFREE_MODEL": "claude/sonnet-5-5",
+    }
+    with patch.dict(os.environ, settings, clear=True):
+        return get_provider("openai-compatible", Config())
 
-    provider = TollfreeProvider(api_key="test-key", **kwargs)
+
+def _tollfree_provider(tmp_path):
+    provider = _subscription_connection()
     provider._endpoint_cache_path = tmp_path / "endpoint_cache.json"
     provider._endpoint_cache = {}
     provider.client = Mock()
@@ -795,11 +803,9 @@ def _tollfree_provider(tmp_path, **kwargs):
 
 
 def test_tollfree_defaults_to_local_service():
-    from promptheus.providers import TollfreeProvider
-
-    provider = TollfreeProvider(api_key="test-key")
+    provider = _subscription_connection()
     assert str(provider.client.base_url).rstrip("/") == "http://127.0.0.1:8096/v1"
-    assert provider.client.timeout == TollfreeProvider.TIMEOUT_SECONDS
+    assert provider.client.timeout == 390
 
 
 def test_tollfree_uses_chat_only_with_json_schema_and_token_floor(tmp_path):
@@ -867,6 +873,7 @@ def test_compatible_custom_chat_and_native_openai_are_separate(monkeypatch):
     config = Config()
     config.set_model("native-model")
     provider = get_provider("openai-compatible", config)
+    assert type(provider) is CompatibleChatProvider
     assert provider.client.api_key == "custom-test"
     assert str(provider.client.base_url).rstrip("/") == "https://custom.example/v1"
     assert provider.client.organization is None and provider.client.project is None
@@ -908,7 +915,7 @@ def test_provider_factory_tollfree(monkeypatch):
     config = Config()
     config.set_provider("openai-compatible")
     provider = get_provider("openai-compatible", config)
-    assert isinstance(provider, TollfreeProvider)
+    assert type(provider) is CompatibleChatProvider
     assert provider.model_name == "codex/gpt-5.6-luna"
     assert provider.client.api_key == "preset-test"
     assert str(provider.client.base_url).rstrip("/") == "http://127.0.0.1:8096/v1"
@@ -918,7 +925,7 @@ def test_provider_factory_tollfree(monkeypatch):
 
 def test_tollfree_client_does_not_retry_and_outlasts_tollfree_deadline():
     """An SDK retry re-runs the whole generation on the subscription."""
-    provider = TollfreeProvider(api_key="test-key")
+    provider = _subscription_connection()
     assert provider.client.max_retries == 0
     assert provider.client.timeout > 360
 
@@ -989,7 +996,7 @@ def test_web_tollfree_tweak_preserves_subscription(monkeypatch, model, expected)
     payload = {"provider": "openai-compatible", "current_prompt": "Draft a letter", "tweak_instruction": "Make it formal"}
     if model:
         payload["model"] = model
-    with patch.object(TollfreeProvider, "tweak_prompt", autospec=True, return_value="Draft a formal letter") as tweak:
+    with patch.object(CompatibleChatProvider, "tweak_prompt", autospec=True, return_value="Draft a formal letter") as tweak:
         result = TestClient(app).post("/api/prompt/tweak", json=payload)
     assert result.json()["success"]
     assert tweak.call_args.args[0].model_name == expected
@@ -1010,7 +1017,7 @@ def test_web_tollfree_switch_and_preflight_keep_subscription(monkeypatch, tmp_pa
         "TOLLFREE_MODEL": "codex/custom",
     }
     with patch.dict(os.environ, settings, clear=True):
-        with patch.object(TollfreeProvider, "light_refine", autospec=True, return_value="OK") as refine:
+        with patch.object(CompatibleChatProvider, "light_refine", autospec=True, return_value="OK") as refine:
             results = client.get("/api/providers/preflight").json()
         assert next(r for r in results if r["provider_id"] == "openai-compatible")["model_used"] == "codex/custom"
         assert refine.call_args.args[0].model_name == "codex/custom"
@@ -1030,24 +1037,37 @@ def test_web_tollfree_switch_and_preflight_keep_subscription(monkeypatch, tmp_pa
         assert "OPENAI_COMPATIBLE_MODEL" not in os.environ
 
 
-@pytest.mark.parametrize("cls", [TollfreeProvider, GroqProvider])
+@pytest.mark.parametrize("cls", [CompatibleChatProvider, GroqProvider])
 def test_missing_key_is_rejected_instead_of_borrowing_openai_key(monkeypatch, cls):
     """The OpenAI SDK fills in OPENAI_API_KEY for api_key=None, which would send it to another service."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-key")
 
     with pytest.raises(ValueError, match="No API key"):
-        cls(api_key=None)
+        cls(api_key=None, base_url="https://example.test/v1", model_name="test-model")
 
 
-def test_web_legacy_subscription_survives_provider_round_trip(monkeypatch, tmp_path):
+def test_preset_name_cannot_select_a_provider(monkeypatch):
+    monkeypatch.setenv("PROMPTHEUS_PROVIDER", "tollfree")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-native-test")
+    monkeypatch.setenv("TOLLFREE_API_KEY", "preset")
+    monkeypatch.setenv("TOLLFREE_MODEL", "codex/test")
+    config = Config()
+    assert not config.validate()
+    assert "OPENAI_COMPATIBLE_PRESET" in " ".join(config.consume_error_messages())
+    with pytest.raises(ValueError, match="Unknown provider"):
+        config.set_provider("tollfree")
+
+
+def test_old_provider_cannot_override_custom_preset(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from promptheus.web.server import app
 
     path = tmp_path / ".env"
-    path.write_text("PROMPTHEUS_PROVIDER=tollfree\n")
+    path.write_text("PROMPTHEUS_PROVIDER=tollfree\nOPENAI_COMPATIBLE_PRESET=custom\n")
     monkeypatch.setattr("promptheus.config.find_and_load_dotenv", lambda: path)
     settings = {
         "PROMPTHEUS_PROVIDER": "tollfree",
+        "OPENAI_COMPATIBLE_PRESET": "custom",
         "OPENAI_COMPATIBLE_MODEL": "local/chat",
         "OPENAI_COMPATIBLE_BASE_URL": "https://example.test/v1",
         "OPENAI_COMPATIBLE_API_KEY": "custom",
@@ -1055,12 +1075,17 @@ def test_web_legacy_subscription_survives_provider_round_trip(monkeypatch, tmp_p
         "TOLLFREE_API_KEY": "preset",
     }
     with patch.dict(os.environ, settings, clear=True):
+        config = Config()
+        config.set_provider("openai-compatible")
+        provider = get_provider("openai-compatible", config)
+        assert provider.model_name == "local/chat"
+        assert provider.client.api_key == "custom"
         client = TestClient(app)
         for provider in ("openai", "openai-compatible"):
             assert client.post("/api/providers/select", json={"provider_id": provider}).status_code == 200
-        assert Config().get_model() == "codex/custom"
-        assert Config().get_provider_config()["api_key"] == "preset"
-        assert "OPENAI_COMPATIBLE_PRESET=" in path.read_text()
+        assert Config().get_model() == "local/chat"
+        assert Config().get_provider_config()["api_key"] == "custom"
+        assert "OPENAI_COMPATIBLE_PRESET=custom" in path.read_text()
 
 
 def test_web_compatible_blank_key_keeps_shell_credentials_out_of_dotenv(monkeypatch, tmp_path):
@@ -1134,7 +1159,7 @@ def test_web_compatible_validation_does_not_change_active_settings(monkeypatch):
     monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "current-test")
     client = TestClient(app)
     payload = dict(provider="openai-compatible", preset="tollfree", api_key="new-test", model="codex/custom")
-    with patch.object(TollfreeProvider, "get_available_models", autospec=True, return_value=["codex/custom"]) as listing:
+    with patch.object(CompatibleChatProvider, "get_available_models", autospec=True, return_value=["codex/custom"]) as listing:
         result = client.post("/api/settings/validate", json=payload).json()
         assert result["valid"] and result["models_available"] == ["codex/custom"]
         listing.assert_called_once()

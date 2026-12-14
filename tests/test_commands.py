@@ -1,7 +1,7 @@
 """Tests for utility commands (validate, list models, etc.)."""
 
 from promptheus._provider_data import _select_test_model, _test_provider_connection
-from promptheus.config import Config
+from promptheus.config import COMPATIBLE, Config
 
 
 def test_select_test_model_prefers_provider_env(monkeypatch):
@@ -57,3 +57,28 @@ def test_test_provider_connection_uses_selected_model(monkeypatch):
     assert captured["model_name"] == "health-model"
     assert captured["prompt"] == "ping"
     assert captured["max_tokens"] == 8
+
+
+def test_test_provider_connection_uses_light_refine_for_compatible(monkeypatch):
+    """A compatible endpoint rejects truncated replies, so the 8-token ping must not be used."""
+    config = Config()
+    config.reset()
+
+    captured = {}
+
+    class DummyProvider:
+        def _generate_text(self, prompt, system_instruction, max_tokens=None):
+            raise RuntimeError("OpenAI Compatible response was truncated at max_tokens=8")
+
+        def light_refine(self, prompt, system_instruction):
+            captured["prompt"] = prompt
+            return "OK"
+
+    monkeypatch.setattr("promptheus._provider_data._select_test_model", lambda name, cfg: "m")
+    monkeypatch.setattr("promptheus._provider_data.get_provider", lambda name, cfg, model_name=None: DummyProvider())
+
+    success, error = _test_provider_connection(COMPATIBLE, config)
+
+    assert success is True
+    assert error == ""
+    assert captured["prompt"] == "Validation ping"

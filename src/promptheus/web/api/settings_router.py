@@ -23,14 +23,6 @@ _validate_lock = asyncio.Lock()
 connection_revision = uuid4().hex
 
 
-def preserve_legacy_preset(env_path: Optional[Path]) -> None:
-    """Pin the preset before replacing the old standalone provider selection."""
-    if os.getenv("PROMPTHEUS_PROVIDER", "").lower() == "tollfree":
-        if env_path:
-            set_key(env_path, "OPENAI_COMPATIBLE_PRESET", "tollfree")
-        os.environ["OPENAI_COMPATIBLE_PRESET"] = "tollfree"
-
-
 def check_connection(connection_revision: Optional[str] = None) -> None:
     """Reject requests from a tab that still shows a previous compatible endpoint."""
     if connection_revision is not None and connection_revision != current_revision():
@@ -90,6 +82,9 @@ def _compatible_profiles(config: Config) -> Dict[str, Any]:
         url = settings.get("base_url", "")
         # Never put an accidentally embedded credential in the settings response.
         profiles[preset] = {
+            "label": "Custom endpoint" if preset == "custom" else info["display_name"],
+            "setup_help": info["setup_help"],
+            "model_help": info["model_help"],
             "base_url": "" if any(c in url for c in "@?#") else url,
             "model": settings.get("model", ""),
             "models": info.get("example_models", []),
@@ -102,7 +97,7 @@ def _connection(form: ConnectionSettings):
     profile = Config(compatible_preset=form.preset)
     info = profile.compatible_info()
     if form.preset != "custom" and form.preset not in info["presets"]:
-        raise ValueError("Select Custom endpoint or the tollfree preset.")
+        raise ValueError("Choose a valid OpenAI Compatible connection.")
     settings = profile.get_provider_config(COMPATIBLE)
     if form.base_url is not None:
         url = form.base_url.strip()
@@ -259,10 +254,8 @@ async def update_settings(update: SettingsUpdate, request: Request):
 
         # Changing one key must not reload unrelated credentials or endpoints.
         env_path = find_and_load_dotenv()
-        if update.key == "PROMPTHEUS_PROVIDER":
-            if update.value not in SUPPORTED_PROVIDER_IDS:
-                raise HTTPException(status_code=400, detail="Choose a supported provider.")
-            preserve_legacy_preset(env_path)
+        if update.key == "PROMPTHEUS_PROVIDER" and update.value not in SUPPORTED_PROVIDER_IDS:
+            raise HTTPException(status_code=400, detail="Choose a supported provider.")
         if env_path:
             set_key(env_path, update.key, update.value)
 
@@ -332,7 +325,7 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                 try:
                     info, settings = _connection(validation_request)
                     endpoint = create_compatible_provider(info, settings, settings["model"])
-                    if info["preset"] == "tollfree":
+                    if info.get("validate_by_listing_models"):
                         models = endpoint.get_available_models()
                     else:
                         endpoint.light_refine("Validation ping", "Respond with OK")

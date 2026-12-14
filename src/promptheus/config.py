@@ -29,7 +29,8 @@ COMPATIBLE = "openai-compatible"
 def compatible_error(info: Dict[str, Any], settings: Dict[str, Any], model: str) -> Optional[str]:
     """Check the complete connection before the SDK can infer any OpenAI settings."""
     if info["preset"] != "custom" and info["preset"] not in info["presets"]:
-        return "Set OPENAI_COMPATIBLE_PRESET to custom or tollfree."
+        choices = ", ".join(("custom", *info["presets"]))
+        return f"Set OPENAI_COMPATIBLE_PRESET to one of {choices}."
     if not (settings.get("api_key") or "").strip():
         return f"No API key set for {info['display_name']}. Set {info['api_key_env']}."
     url = settings.get("base_url") or ""
@@ -43,10 +44,10 @@ def compatible_error(info: Dict[str, Any], settings: Dict[str, Any], model: str)
         return f"Set {info['base_url_env']} to an HTTP or HTTPS API base URL without credentials, query or fragment."
     if not model or not model.strip() or model == "__load_all__":
         return f"Choose a model with {info['model_env']} or --model."
-    if info["preset"] == "tollfree":
+    if info.get("requires_model_prefix"):
         provider, _, name = model.partition("/")
         if not provider or not name:
-            return "Use a tollfree model ID including its provider, such as codex/gpt-5.6-luna."
+            return "Use a full model ID including its provider prefix. " + info["model_help"]
     return None
 
 
@@ -132,12 +133,10 @@ class Config:
 
         info = config_data["providers"][COMPATIBLE]
         preset = self._compatible_preset or os.getenv("OPENAI_COMPATIBLE_PRESET", "custom")
-        # Older .env files selected tollfree directly. Never auto-detect a paid provider instead.
-        if self._compatible_preset is None and os.getenv("PROMPTHEUS_PROVIDER", "").lower() == "tollfree":
-            preset = "tollfree"
         info.update(info["presets"].get(preset, {}))
         info["preset"] = preset
-        if preset == "tollfree" and not os.getenv(info["model_env"], "").startswith("claude/"):
+        tier_prefix = info.get("tier_model_prefix")
+        if tier_prefix and not os.getenv(info["model_env"], "").startswith(tier_prefix):
             info.pop("tiers", None)
 
         # Backfill aliases when older configs omit them
@@ -187,7 +186,7 @@ class Config:
 
     @property
     def provider(self) -> Optional[str]:
-        if self._provider is None:
+        if self._provider_source is None:
             self._detect_provider()
         return self._provider
 
@@ -222,8 +221,13 @@ class Config:
         explicit_provider = os.getenv("PROMPTHEUS_PROVIDER")
         if explicit_provider:
             lowered = self._normalize_provider_id(explicit_provider)
-            if lowered == "tollfree":
-                lowered = COMPATIBLE
+            # A misplaced preset must not trigger auto-detection of another account.
+            if lowered in config_data["providers"].get(COMPATIBLE, {}).get("presets", {}):
+                self._provider_source = "invalid"
+                self._record_error(
+                    f"Set PROMPTHEUS_PROVIDER={COMPATIBLE} and select your connection with OPENAI_COMPATIBLE_PRESET."
+                )
+                return
             if lowered not in config_data.get("providers", {}):
                 self._record_error(f"Unknown provider '{explicit_provider}' in PROMPTHEUS_PROVIDER")
             elif lowered in SUPPORTED_PROVIDER_IDS:
@@ -276,7 +280,9 @@ class Config:
         Tier names (fast, balanced, best) resolve to the provider's model ID.
         """
         config_data = self._ensure_provider_config()
-        provider_id = self.provider or next(iter(config_data.get("providers", {}) or ["google"]))
+        provider_id = self.provider
+        if not provider_id:
+            return ""
         provider_info = config_data.get("providers", {}).get(provider_id, {})
         return resolve_model_tier(provider_info, self._get_model_setting(provider_info)) or ""
 
@@ -312,7 +318,9 @@ class Config:
     def get_provider_config(self, provider: Optional[str] = None) -> Dict[str, Any]:
         """Read settings for the requested provider without changing the active selection."""
         config_data = self._ensure_provider_config()
-        provider = provider or self.provider or next(iter(config_data.get("providers", {}) or ["google"]))
+        provider = provider or self.provider
+        if not provider:
+            raise ValueError("Select a valid provider in PROMPTHEUS_PROVIDER.")
         provider_info = config_data["providers"].get(provider)
         if provider_info is None:
             raise ValueError(f"Unknown provider: {provider}")
@@ -421,6 +429,8 @@ class Config:
     def validate(self) -> bool:
         """Validate that required credentials are available and well-formed."""
         config_data = self._ensure_provider_config()
+        if not self.provider:
+            return False
         provider_config = self.get_provider_config()
         api_key = provider_config.get("api_key")
 

@@ -44,6 +44,7 @@ class LLMProvider(ABC):
     # Whether json_mode requests send QUESTION_SCHEMA for constrained decoding.
     # Flipped off per instance the first time a model rejects the schema.
     _question_schema_enabled: bool = True
+    _allow_json_fallback: bool = True
 
     @abstractmethod
     def generate_questions(self, initial_prompt: str, system_instruction: str) -> Optional[Dict[str, Any]]:
@@ -141,7 +142,7 @@ class LLMProvider(ABC):
         try:
             return self._generate_text(prompt, system_instruction, json_mode=True, max_tokens=max_tokens)
         except ProviderAPIError as exc:
-            if not self._question_schema_enabled or not _is_schema_rejection(exc):
+            if not self._allow_json_fallback or not self._question_schema_enabled or not _is_schema_rejection(exc):
                 raise
             logger.info("%s rejected the question schema; retrying with plain JSON mode", type(self).__name__)
             self._question_schema_enabled = False
@@ -964,61 +965,41 @@ class CompatibleChatProvider(OpenAICompatibleProvider):
     _chat_only = True
     _reject_truncated = True
 
-    def __init__(self, api_key: str, model_name: str = "", *, base_url: str, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = "",
+        *,
+        base_url: str,
+        provider_label: str = "OpenAI Compatible",
+        timeout_seconds: int = DEFAULT_PROVIDER_TIMEOUT,
+        max_retries: Optional[int] = None,
+        min_max_tokens: int = 0,
+        allow_json_fallback: bool = True,
+    ) -> None:
         from openai import DefaultHttpxClient
 
         if not api_key or not api_key.strip():
             raise ValueError("No API key set for the compatible endpoint")
         if not base_url or not base_url.strip() or not model_name.strip():
             raise ValueError("Set both the compatible endpoint URL and model")
+        sdk_options: Dict[str, Any] = {}
+        if max_retries is not None:
+            sdk_options["max_retries"] = max_retries
+        self._min_max_tokens = min_max_tokens
+        self._allow_json_fallback = allow_json_fallback
         super().__init__(
             api_key=api_key,
             model_name=model_name,
             base_url=base_url,
-            provider_label=kwargs.pop("provider_label", "OpenAI Compatible"),
+            provider_label=provider_label,
+            timeout=timeout_seconds,
             http_client=DefaultHttpxClient(follow_redirects=False),
-            **kwargs,
+            **sdk_options,
         )
         # The SDK also reads native OpenAI account identifiers from the environment.
         self.client.organization = None
         self.client.project = None
-
-
-class TollfreeProvider(CompatibleChatProvider):
-    """tollfree: a local service that answers through the owner's Claude or ChatGPT subscription.
-
-    It serves only Chat Completions, takes JSON output only as json_schema, and needs
-    model ids with a provider prefix (claude/sonnet-5-5, codex/gpt-5.6-luna).
-    A failed call fails; nothing here falls back to a paid provider.
-    """
-
-    DEFAULT_BASE_URL = "http://127.0.0.1:8096/v1"
-    # tollfree queues a call for up to 60 s, then lets it run for up to 300 s (its defaults),
-    # and answers 504 at that deadline; the margin lets that answer arrive.
-    TIMEOUT_SECONDS = 390
-    # tollfree enforces max_tokens on Claude, and Claude 5.5 models always think, so the
-    # Anthropic floor applies here too. codex treats max_tokens as a hint.
-    _min_max_tokens = ANTHROPIC_MIN_MAX_TOKENS
-
-    def __init__(self, api_key: str, model_name: str = "claude/sonnet-5-5", base_url: Optional[str] = None) -> None:
-        super().__init__(
-            api_key=api_key,
-            model_name=model_name,
-            base_url=base_url or self.DEFAULT_BASE_URL,
-            timeout=self.TIMEOUT_SECONDS,
-            provider_label="tollfree",
-            # An SDK retry after a timeout re-runs the whole generation on the subscription.
-            max_retries=0,
-        )
-
-    def _generate_question_json(
-        self,
-        prompt: str,
-        system_instruction: str,
-        max_tokens: Optional[int] = None,
-    ) -> str:
-        # tollfree rejects json_object, so a schema rejection is final: no plain-JSON retry.
-        return self._generate_text(prompt, system_instruction, json_mode=True, max_tokens=max_tokens)
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
@@ -1187,8 +1168,13 @@ def create_compatible_provider(info: Dict[str, Any], settings: Dict[str, Any], m
     error = compatible_error(info, settings, model)
     if error:
         raise ValueError(error)
-    adapter = TollfreeProvider if info["preset"] == "tollfree" else CompatibleChatProvider
-    return adapter(api_key=settings["api_key"], model_name=model, base_url=settings["base_url"])
+    return CompatibleChatProvider(
+        api_key=settings["api_key"],
+        model_name=model,
+        base_url=settings["base_url"],
+        provider_label=info["display_name"],
+        **info.get("request_options", {}),
+    )
 
 
 def get_provider(provider_name: str, config: Config, model_name: Optional[str] = None) -> LLMProvider:
@@ -1312,5 +1298,4 @@ __all__ = [
     "GLMProvider",
     "OpenRouterProvider",
     "CompatibleChatProvider",
-    "TollfreeProvider",
 ]

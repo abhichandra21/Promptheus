@@ -1950,16 +1950,11 @@ class PromptheusApp {
 
         function selectPreset() {
             const selected = profile();
-            const subscription = preset.value === 'tollfree';
             url.value = selected?.base_url || '';
             model.value = selected?.model || '';
             field('models').replaceChildren(...(selected?.models || []).map(id => new Option(id, id)));
-            field('help').textContent = subscription
-                ? 'Start tollfree and use its local key. Testing lists models without generating a prompt.'
-                : 'Use a Chat Completions endpoint. Testing sends a short prompt and may incur a charge.';
-            field('choices').textContent = subscription
-                ? 'Choose claude/ for Claude or codex/ for ChatGPT. You can also type a full model ID.'
-                : 'Enter the exact model ID served by your endpoint.';
+            field('help').textContent = selected?.setup_help || '';
+            field('choices').textContent = selected?.model_help || '';
             updateKey();
             status.textContent = '';
         }
@@ -1998,6 +1993,9 @@ class PromptheusApp {
                 controls.forEach(control => control.disabled = false);
             }
         };
+        preset.replaceChildren(...Object.entries(connection.profiles).map(
+            ([id, settings]) => new Option(settings.label, id)
+        ));
         preset.value = connection.preset;
         preset.onchange = selectPreset;
         url.oninput = updateKey;

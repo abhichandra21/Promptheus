@@ -136,7 +136,7 @@ async def get_providers():
         cache_last_updated = datetime.fromtimestamp(cache_ts).isoformat() if cache_ts else None
 
         return ProvidersResponse(
-            current_provider=app_config.provider or "google",
+            current_provider=app_config.provider or "",
             current_model=app_config.get_model(),
             connection_revision=settings_router.current_revision(),
             available_providers=provider_infos,
@@ -159,7 +159,6 @@ async def select_provider(selection: ProviderSelection, request: Request):
             from promptheus.config import find_and_load_dotenv
 
             env_path = find_and_load_dotenv()
-            settings_router.preserve_legacy_preset(env_path)
             if env_path:
                 try:
                     unset_key(env_path, "PROMPTHEUS_PROVIDER")
@@ -210,7 +209,6 @@ async def select_provider(selection: ProviderSelection, request: Request):
         from promptheus.config import find_and_load_dotenv
 
         env_path = find_and_load_dotenv()
-        settings_router.preserve_legacy_preset(env_path)
         if env_path:
             set_key(env_path, "PROMPTHEUS_PROVIDER", selection.provider_id)
             # Set the model to the provider's default

@@ -113,7 +113,6 @@ Use a full model ID for the preset, including when you pass `--model`.
 Tier names such as `fast` cannot select a subscription.
 The preset and custom endpoint keep separate keys, URLs, and models.
 Set `OPENAI_COMPATIBLE_PRESET=custom` to return to your custom endpoint.
-If you used the earlier standalone provider, replace `PROMPTHEUS_PROVIDER=tollfree` with the first two lines above and set an explicit `TOLLFREE_MODEL`.
 A failed request never falls back to a paid provider or a different subscription.
 
 Run `promptheus list-models --providers openai-compatible --all` to see the configured model and preset choices.
