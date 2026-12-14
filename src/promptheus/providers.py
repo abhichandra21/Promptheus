@@ -614,6 +614,8 @@ class OpenAICompatibleProvider(LLMProvider):
     _chat_only: bool = False
     _reject_truncated: bool = False
     _min_max_tokens: int = 0
+    # Turned off for an endpoint that rejects response_format altogether.
+    _json_format_enabled: bool = True
 
     def __init__(
         self,
@@ -692,7 +694,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     "type": "json_schema",
                     "json_schema": {"name": QUESTION_SCHEMA_NAME, "schema": QUESTION_SCHEMA, "strict": True},
                 }
-            elif json_mode:
+            elif json_mode and self._json_format_enabled:
                 params["response_format"] = {"type": "json_object"}
             return self.client.chat.completions.create(**params)
 
@@ -1000,6 +1002,23 @@ class CompatibleChatProvider(OpenAICompatibleProvider):
         # The SDK also reads native OpenAI account identifiers from the environment.
         self.client.organization = None
         self.client.project = None
+
+    def _generate_question_json(
+        self,
+        prompt: str,
+        system_instruction: str,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        try:
+            return super()._generate_question_json(prompt, system_instruction, max_tokens)
+        except ProviderAPIError as exc:
+            # Some servers reject response_format altogether; the prompt itself already asks for JSON.
+            if not self._allow_json_fallback or not self._json_format_enabled or not _is_schema_rejection(exc):
+                raise
+            logger.info("%s rejected response_format; retrying without it", self._provider_label)
+            self._question_schema_enabled = False
+            self._json_format_enabled = False
+            return self._generate_text(prompt, system_instruction, json_mode=True, max_tokens=max_tokens)
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):

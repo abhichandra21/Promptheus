@@ -1176,3 +1176,19 @@ def test_web_compatible_validation_does_not_change_active_settings(monkeypatch):
         assert ping.call_args.args[0].client.api_key == "new-test"
     assert os.environ["OPENAI_COMPATIBLE_API_KEY"] == "current-test"
     assert Config().provider == "openai"
+
+
+def test_custom_endpoint_drops_response_format_when_rejected(tmp_path):
+    """Some Chat Completions servers reject response_format entirely; the prompt already asks for JSON."""
+    provider = CompatibleChatProvider(api_key="test-key", model_name="m", base_url="https://example.test/v1")
+    provider._endpoint_cache_path = tmp_path / "endpoint_cache.json"
+    provider.client = Mock()
+    ok = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=_QUESTION_JSON), finish_reason="stop")],
+        usage=None,
+    )
+    rejected = _BadRequest("response_format is not supported")
+    provider.client.chat.completions.create.side_effect = [rejected, rejected, ok]
+
+    assert provider.generate_questions("Write a post", "system") == {"task_type": "generation", "questions": []}
+    assert "response_format" not in provider.client.chat.completions.create.call_args_list[2].kwargs
