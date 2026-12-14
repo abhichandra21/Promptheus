@@ -9,11 +9,46 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import List, Dict, Any
 
 import pytest
+
+FAKE_QUESTIONS = {
+    "task_type": "generation",
+    "questions": [{"question": "Who is the audience?", "type": "text", "required": False}],
+}
+
+
+class FakeChatHandler(BaseHTTPRequestHandler):
+    """Answers Chat Completions requests so the CLI can finish a run without a real API key."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        content = json.dumps(FAKE_QUESTIONS) if body.get("response_format") else "Refined prompt."
+        reply = json.dumps({
+            "id": "fake",
+            "object": "chat.completion",
+            "created": 0,
+            "model": body["model"],
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    def log_message(self, format, *args):
+        pass
 
 
 class TestTelemetryE2E:
@@ -21,6 +56,9 @@ class TestTelemetryE2E:
 
     def setup_method(self):
         """Set up test environment."""
+        # pytest stops the CLI from loading .env, so point it at a local fake endpoint.
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeChatHandler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
         # Use a temporary directory for all test data
         self.temp_dir = tempfile.mkdtemp()
         self.telemetry_file = Path(self.temp_dir) / "telemetry.jsonl"
@@ -38,11 +76,18 @@ class TestTelemetryE2E:
             "PROMPTHEUS_TELEMETRY_SAMPLE_RATE": "1.0",
             "PROMPTHEUS_ENABLE_HISTORY": "1",
             "PROMPTHEUS_HISTORY_DIR": str(self.history_dir),  # Isolate history
+            "PROMPTHEUS_PROVIDER": "openai-compatible",
+            "OPENAI_COMPATIBLE_PRESET": "custom",
+            "OPENAI_COMPATIBLE_BASE_URL": f"http://127.0.0.1:{self.server.server_port}/v1",
+            "OPENAI_COMPATIBLE_API_KEY": "test-key",
+            "OPENAI_COMPATIBLE_MODEL": "fake-model",
         })
 
     def teardown_method(self):
         """Clean up after tests."""
         import shutil
+        self.server.shutdown()
+        self.server.server_close()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def read_telemetry_events(self) -> List[Dict[str, Any]]:
