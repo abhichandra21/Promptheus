@@ -101,7 +101,6 @@ class PromptheusApp {
         // Provider selection
         document.getElementById('provider-select').addEventListener('change', (e) => {
             this.selectProvider(e.target.value);
-            this.loadModelsForProvider(e.target.value);
 
             // Sync mobile provider dropdown and show indicator
             const providerSelectMobile = document.getElementById('provider-select-mobile');
@@ -133,7 +132,6 @@ class PromptheusApp {
                     providerSelect.value = e.target.value;
                 }
                 this.selectProvider(e.target.value);
-                this.loadModelsForProvider(e.target.value);
                 this.showSyncIndicator('provider-sync-indicator');
             });
         }
@@ -577,7 +575,23 @@ class PromptheusApp {
        PROMPT SUBMISSION & PROCESSING
        =================================================================== */
 
+    modelSelectionReady() {
+        const provider = document.getElementById('provider-select');
+        const model = document.getElementById('model-select');
+        const compatible = (provider.value || this.provider) === 'openai-compatible';
+        if (provider.disabled || !this.connectionRevision || (model.disabled && compatible)) {
+            this.showToast('error', 'Wait for the models to load or select the provider again.');
+            return false;
+        }
+        if (compatible && !model.value) {
+            this.openSettings();
+            return false;
+        }
+        return true;
+    }
+
     async submitPrompt() {
+        if (!this.modelSelectionReady()) return;
         const promptInput = document.getElementById('prompt-input');
         const outputDiv = document.getElementById('output');
         const submitBtn = document.getElementById('submit-btn');
@@ -591,7 +605,8 @@ class PromptheusApp {
             return;
         }
 
-        const provider = document.getElementById('provider-select').value;
+        const provider = document.getElementById('provider-select').value || this.provider;
+        const revision = this.connectionRevision;
         let model = document.getElementById('model-select')?.value || null;
 
         // Don't send the "load all models" placeholder as an actual model
@@ -622,7 +637,7 @@ class PromptheusApp {
                 // Show analyzing indicator while generating questions
                 this.showProgressIndicator('analyzing');
 
-                    const questionsResponse = await fetch(`${this.apiBaseUrl}/api/questions/generate`, {
+                    const questionsResponse = await fetch(`${this.apiBaseUrl}/api/questions/generate?connection_revision=${revision}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -637,6 +652,10 @@ class PromptheusApp {
                 if (this.currentAbortController.signal.aborted) return;
 
                 const questionsData = await questionsResponse.json();
+                if (!questionsResponse.ok) {
+                    this.showMessage('error', questionsData.detail || 'Could not generate questions.');
+                    return;
+                }
 
                 if (this.currentAbortController.signal.aborted) return;
 
@@ -656,7 +675,7 @@ class PromptheusApp {
                     this.showProgressIndicator('refining');
 
                     // Submit with answers
-                    const response = await fetch(`${this.apiBaseUrl}/api/prompt/submit`, {
+                    const response = await fetch(`${this.apiBaseUrl}/api/prompt/submit?connection_revision=${revision}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -677,10 +696,10 @@ class PromptheusApp {
                     const data = await response.json();
                     this.handlePromptResponse(data);
                 } else {
-                    await this.submitPromptDirect(prompt, provider, skipQuestions, forceQuestions, style);
+                    await this.submitPromptDirect(prompt, provider, model, revision, skipQuestions, forceQuestions, style);
                 }
             } else {
-                await this.submitPromptDirect(prompt, provider, skipQuestions, forceQuestions, style);
+                await this.submitPromptDirect(prompt, provider, model, revision, skipQuestions, forceQuestions, style);
             }
         } catch (error) {
             if (error.name === 'AbortError') return;
@@ -694,20 +713,14 @@ class PromptheusApp {
         }
     }
 
-    async submitPromptDirect(prompt, provider, skipQuestions, forceQuestions = false, style = 'default') {
+    async submitPromptDirect(prompt, provider, model, revision, skipQuestions, forceQuestions, style) {
         const outputDiv = document.getElementById('output');
         const tweakBtn = document.getElementById('tweak-btn');
         const copyBtn = document.getElementById('copy-btn');
-        let model = document.getElementById('model-select')?.value || null;
-
-        // Don't send the "load all models" placeholder as an actual model
-        if (model === '__load_all__') {
-            model = null; // Let backend use auto/default model
-        }
-
         // Use streaming endpoint
         const params = new URLSearchParams({
             prompt,
+            connection_revision: revision,
             skip_questions: skipQuestions,
             refine: forceQuestions,
             style
@@ -1112,6 +1125,10 @@ class PromptheusApp {
         try {
             const response = await fetch(`${this.apiBaseUrl}/api/providers`);
             const data = await response.json();
+            if (!response.ok) throw new Error('Unable to load providers');
+            this.connectionRevision = data.connection_revision;
+            this.provider = data.current_provider;
+            this.cachedModels = {};
 
             // Invalidate any stale preflight cache
             this.clearProviderStatusCache();
@@ -1249,7 +1266,7 @@ class PromptheusApp {
             }
 
             this.showToast('info', 'Validating providers...');
-            const resp = await fetch(`${this.apiBaseUrl}/api/providers/preflight`);
+            const resp = await fetch(`${this.apiBaseUrl}/api/providers/preflight?connection_revision=${this.connectionRevision}`);
             const data = await resp.json();
             if (!resp.ok) {
                 this.showToast('error', data.detail || 'Validation failed');
@@ -1462,18 +1479,18 @@ class PromptheusApp {
     }
 
     async selectProvider(providerId) {
+        const providerSelect = document.getElementById('provider-select');
+        const mobileProvider = document.getElementById('provider-select-mobile');
+        const modelSelect = document.getElementById('model-select');
+        providerSelect.disabled = true;
+        if (mobileProvider) mobileProvider.disabled = true;
+        modelSelect.disabled = true;
+        modelSelect.innerHTML = '<option value="">Loading models...</option>';
+        this.syncMobileModelDropdown(null, null, true);
         try {
             const payloadId = providerId || "";
 
-            if (!payloadId) {
-                const modelSelect = document.getElementById('model-select');
-                if (modelSelect) {
-                    modelSelect.innerHTML = '<option value="">Auto</option>';
-                    modelSelect.disabled = true;
-                }
-            }
-
-            const response = await fetch(`${this.apiBaseUrl}/api/providers/select`, {
+            const response = await fetch(`${this.apiBaseUrl}/api/providers/select?connection_revision=${this.connectionRevision}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ provider_id: payloadId })
@@ -1488,19 +1505,28 @@ class PromptheusApp {
                     this.showToast('success', `Provider changed to ${data.current_provider}${data.available === false ? ' (key not set yet)' : ''}`);
                 }
                 // Persist selection in UI/state and reload models
-                const providerSelect = document.getElementById('provider-select');
-                if (providerSelect) {
-                    providerSelect.value = payloadId;
+                providerSelect.value = payloadId;
+                const selectedProvider = payloadId || data.current_provider || '';
+                this.provider = selectedProvider;
+                if (selectedProvider === 'openai-compatible' || selectedProvider === 'openai') {
+                    delete this.cachedModels[selectedProvider];
                 }
-                this.provider = payloadId || '';
-                await this.loadModelsForProvider(payloadId || data.current_provider || '');
-                this.updateCapabilitiesInfo(payloadId || data.current_provider || this.provider);
+                await this.loadModelsForProvider(selectedProvider);
+                if (selectedProvider === 'openai-compatible' && (data.available === false || !modelSelect.value)) {
+                    this.openSettings();
+                }
+                this.updateCapabilitiesInfo(selectedProvider);
             } else {
+                await this.loadProviders();
                 this.showToast('error', data.detail || 'Failed to change provider');
             }
         } catch (error) {
             console.error('Error selecting provider:', error);
+            await this.loadProviders();
             this.showToast('error', 'Network error: ' + error.message);
+        } finally {
+            providerSelect.disabled = false;
+            if (mobileProvider) mobileProvider.disabled = false;
         }
     }
 
@@ -1542,12 +1568,14 @@ class PromptheusApp {
                 modelSelect.innerHTML = '<option>Loading all models...</option>';
             }
 
-            const url = fetchAll
-                ? `${this.apiBaseUrl}/api/providers/${providerId}/models?fetch_all=true`
-                : `${this.apiBaseUrl}/api/providers/${providerId}/models`;
+            const url = new URL(`/api/providers/${providerId}/models`, this.apiBaseUrl);
+            url.searchParams.set('connection_revision', this.connectionRevision);
+            if (fetchAll) url.searchParams.set('fetch_all', 'true');
 
             const response = await fetch(url);
             const data = await response.json();
+            if (this.provider !== providerId) return;
+            if (!response.ok) throw new Error(data.detail || 'Unable to load models');
 
             this.updateModelCacheInfo(data.cache_last_updated || data.cacheLastUpdated);
             this.updateCapabilitiesInfo(providerId);
@@ -1625,7 +1653,7 @@ class PromptheusApp {
 
     // Label tier models by their plain-language name, e.g. "Balanced (claude-sonnet-5-5)"
     modelOptionLabel(model) {
-        const providerId = document.getElementById('provider-select')?.value;
+        const providerId = document.getElementById('provider-select')?.value || this.provider;
         const tiers = this.providerTiers[providerId] || {};
         const names = Object.keys(tiers)
             .filter(tier => tiers[tier] === model)
@@ -1637,8 +1665,13 @@ class PromptheusApp {
         modelSelect.innerHTML = '';
 
         // Check if this is OpenRouter provider
-        const providerId = document.getElementById('provider-select')?.value;
+        const providerId = document.getElementById('provider-select')?.value || this.provider;
         const isOpenRouter = providerId === 'openrouter';
+        if (providerId === 'openai-compatible' && !currentModel) {
+            modelSelect.add(new Option('Set up in Settings', ''));
+            this.syncMobileModelDropdown([], null, true);
+            return;
+        }
 
         // If we got models, populate them
         if (models && models.length > 0) {
@@ -1678,7 +1711,7 @@ class PromptheusApp {
 
         // Append the "Load All Models" option last so real models stay primary
         // Skip for OpenRouter since it only returns the recommended model
-        if (!fetchedAll && models && models.length > 0 && !isOpenRouter) {
+        if (!fetchedAll && models && models.length > 0 && !isOpenRouter && providerId !== 'openai-compatible') {
             const loadAllOption = document.createElement('option');
             loadAllOption.value = '__load_all__';
             loadAllOption.textContent = '↻ Load All Models...';
@@ -1689,7 +1722,7 @@ class PromptheusApp {
     }
 
     async selectModel(model) {
-        const providerId = document.getElementById('provider-select').value;
+        const providerId = document.getElementById('provider-select').value || this.provider;
 
         if (!providerId || !model) return;
 
@@ -1700,7 +1733,7 @@ class PromptheusApp {
         }
 
         try {
-            const response = await fetch(`${this.apiBaseUrl}/api/providers/select-model`, {
+            const response = await fetch(`${this.apiBaseUrl}/api/providers/select-model?connection_revision=${this.connectionRevision}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1712,8 +1745,10 @@ class PromptheusApp {
             const data = await response.json();
 
             if (response.ok) {
+                if (providerId === 'openai-compatible') await this.loadSettings();
                 this.showToast('success', `Model changed to ${data.current_model}`);
             } else {
+                await this.loadProviders();
                 this.showToast('error', data.detail || 'Failed to change model');
             }
         } catch (error) {
@@ -1894,6 +1929,83 @@ class PromptheusApp {
        SETTINGS MANAGEMENT
        =================================================================== */
 
+    setupCompatibleForm(connection) {
+        const form = document.getElementById('compatible-form');
+        const field = name => document.getElementById(`compatible-${name}`);
+        const preset = field('preset');
+        const url = field('url');
+        const key = field('key');
+        const model = field('model');
+        const status = field('status');
+        const test = field('test');
+        const save = form.querySelector('button[type="submit"]');
+        const profile = () => connection.profiles[preset.value];
+
+        function updateKey() {
+            key.value = '';
+            const canReuse = profile()?.has_key && url.value === profile().base_url;
+            key.required = !canReuse;
+            key.placeholder = canReuse ? 'Leave blank to keep this key' : 'Enter the key for this endpoint';
+        }
+
+        function selectPreset() {
+            const selected = profile();
+            url.value = selected?.base_url || '';
+            model.value = selected?.model || '';
+            field('models').replaceChildren(...(selected?.models || []).map(id => new Option(id, id)));
+            field('help').textContent = selected?.setup_help || '';
+            field('choices').textContent = selected?.model_help || '';
+            updateKey();
+            status.textContent = '';
+        }
+
+        const send = async validate => {
+            if (!form.reportValidity()) return;
+            const payload = {
+                provider: 'openai-compatible', preset: preset.value,
+                base_url: url.value.trim(), api_key: key.value.trim(), model: model.value.trim()
+            };
+            const action = validate ? 'validate' : 'compatible';
+            const controls = [preset, url, model, key, test, save];
+            controls.forEach(control => control.disabled = true);
+            status.textContent = validate ? 'Testing connection...' : 'Saving...';
+            try {
+                const response = await fetch(`${this.apiBaseUrl}/api/settings/${action}?connection_revision=${this.connectionRevision}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await response.json();
+                if (!response.ok || data.valid === false) {
+                    status.textContent = data.detail || data.error || 'Check your connection settings.';
+                } else if (validate) {
+                    status.textContent = 'Connected. Save and use to apply these settings.';
+                } else {
+                    key.value = '';
+                    await this.loadProviders();
+                    await this.loadSettings();
+                    status.textContent = data.persistent ? 'Saved and selected.' : 'Selected for this session. No changes were written to .env.';
+                    this.showToast('success', status.textContent);
+                }
+            } catch {
+                status.textContent = 'Unable to reach Promptheus. Check the server and try again.';
+            } finally {
+                controls.forEach(control => control.disabled = false);
+            }
+        };
+        preset.replaceChildren(...Object.entries(connection.profiles).map(
+            ([id, settings]) => new Option(settings.label, id)
+        ));
+        preset.value = connection.preset;
+        preset.onchange = selectPreset;
+        url.oninput = updateKey;
+        form.oninput = () => { status.textContent = ''; };
+        form.onsubmit = event => { event.preventDefault(); send(false); };
+        test.onclick = () => send(true);
+        selectPreset();
+        form.hidden = false;
+    }
+
     async loadSettings() {
         try {
             const response = await fetch(`${this.apiBaseUrl}/api/settings`);
@@ -1901,6 +2013,7 @@ class PromptheusApp {
 
             const settingsForm = document.getElementById('settings-form');
             settingsForm.innerHTML = '';
+            this.setupCompatibleForm(data.compatible);
 
             // Check if settings is an array
             if (!Array.isArray(data.settings)) {
@@ -2404,6 +2517,7 @@ class PromptheusApp {
 
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
+            if (!this.modelSelectionReady()) return;
             const tweakInstruction = document.getElementById('tweak-instruction').value.trim();
 
             if (!tweakInstruction) {
@@ -2416,14 +2530,16 @@ class PromptheusApp {
             submitButton.innerHTML = '<span class="spinner"></span><span>Applying tweak...</span>';
 
             try {
-                const provider = document.getElementById('provider-select').value;
-                const response = await fetch(`${this.apiBaseUrl}/api/prompt/tweak`, {
+                const provider = document.getElementById('provider-select').value || this.provider;
+                const model = document.getElementById('model-select')?.value;
+                const response = await fetch(`${this.apiBaseUrl}/api/prompt/tweak?connection_revision=${this.connectionRevision}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         current_prompt: currentPrompt,
                         tweak_instruction: tweakInstruction,
-                        provider: provider || null
+                        provider: provider || null,
+                        model: model && model !== '__load_all__' ? model : null
                     })
                 });
 
@@ -2443,7 +2559,7 @@ class PromptheusApp {
                         this.updateUndoVisibility();
                     }
                 } else {
-                    this.showMessage('error', data.error || 'Failed to tweak prompt');
+                    this.showMessage('error', data.detail || data.error || 'Failed to tweak prompt');
                 }
             } catch (error) {
                 console.error('Error tweaking prompt:', error);

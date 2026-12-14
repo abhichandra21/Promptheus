@@ -229,3 +229,4 @@ staging.env
 *.pem
 credentials.json
 secrets.json
+.env.bak*

@@ -112,6 +112,39 @@
         "supports_vision": false,
         "max_output_tokens": 8192
       }
+    },
+    "openai-compatible": {
+      "display_name": "OpenAI Compatible",
+      "default_model": "",
+      "api_key_env": "OPENAI_COMPATIBLE_API_KEY",
+      "model_env": "OPENAI_COMPATIBLE_MODEL",
+      "base_url_env": "OPENAI_COMPATIBLE_BASE_URL",
+      "setup_help": "Use a Chat Completions endpoint. Testing sends a short prompt and may incur a charge.",
+      "model_help": "Enter the exact model ID served by your endpoint.",
+      "presets": {
+        "tollfree": {
+          "display_name": "Claude or ChatGPT subscription (via tollfree)",
+          "api_key_env": "TOLLFREE_API_KEY",
+          "model_env": "TOLLFREE_MODEL",
+          "base_url_env": "TOLLFREE_BASE_URL",
+          "default_base_url": "http://127.0.0.1:8096/v1",
+          "api_key_url": "https://github.com/abhichandra21/tollfree",
+          "setup_help": "Start tollfree and use its local key. Testing lists models without generating a prompt.",
+          "model_help": "Choose claude/ for Claude or codex/ for ChatGPT. You can also type a full model ID.",
+          "validate_by_listing_models": true,
+          "requires_model_prefix": true,
+          "tier_model_prefix": "claude/",
+          "request_options": {
+            "timeout_seconds": 390,
+            "max_retries": 0,
+            "min_max_tokens": 16000,
+            "allow_json_fallback": false
+          },
+          "example_models": ["claude/sonnet-5-5", "claude/haiku-5-5", "codex/gpt-5.6-luna"],
+          "tiers": {"fast": "claude/haiku-5-5", "balanced": "claude/sonnet-5-5", "best": "claude/sonnet-5-5"},
+          "capabilities": {"supports_json": true, "supports_tools": false, "supports_vision": false, "max_output_tokens": 16000}
+        }
+      }
     }
   }
 }

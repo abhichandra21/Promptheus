@@ -11,6 +11,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -22,11 +23,38 @@ _PROJECT_ROOT_MARKERS = (".git", "pyproject.toml", "setup.py")
 
 # Plain-language model choices; providers.json maps each one to a real model ID.
 MODEL_TIERS = ("fast", "balanced", "best")
+COMPATIBLE = "openai-compatible"
+
+
+def compatible_error(info: Dict[str, Any], settings: Dict[str, Any], model: str) -> Optional[str]:
+    """Check the complete connection before the SDK can infer any OpenAI settings."""
+    if info["preset"] != "custom" and info["preset"] not in info["presets"]:
+        choices = ", ".join(("custom", *info["presets"]))
+        return f"Set OPENAI_COMPATIBLE_PRESET to one of {choices}."
+    if not (settings.get("api_key") or "").strip():
+        return f"No API key set for {info['display_name']}. Set {info['api_key_env']}."
+    url = settings.get("base_url") or ""
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.port == 0
+                or parsed.username is not None or parsed.query or parsed.fragment
+                or any(c.isspace() for c in url) or "\\" in url):
+            raise ValueError
+    except ValueError:
+        return f"Set {info['base_url_env']} to an HTTP or HTTPS API base URL without credentials, query or fragment."
+    if not model or not model.strip() or model == "__load_all__":
+        return f"Choose a model with {info['model_env']} or --model."
+    if info.get("requires_model_prefix"):
+        provider, _, name = model.partition("/")
+        if not provider or not name:
+            return "Use a full model ID including its provider prefix. " + info["model_help"]
+    return None
 
 
 def resolve_model_tier(provider_info: Dict[str, Any], model: Optional[str]) -> Optional[str]:
     """Return the model ID for a tier name, or the model unchanged if it is not a tier."""
-    if not model or model.lower() not in MODEL_TIERS:
+    # A tier on a private endpoint can be an exact ID or point to another subscription.
+    if not model or model.lower() not in MODEL_TIERS or "preset" in provider_info:
         return model
     tiers = provider_info.get("tiers") or {}
     # A provider without this tier falls back to its default model.
@@ -81,13 +109,15 @@ SUPPORTED_PROVIDER_IDS = (
     "qwen",
     "glm",
     "openrouter",
+    COMPATIBLE,
 )
 
 
 class Config:
     """Configuration manager for Promptheus."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, compatible_preset: Optional[str] = None) -> None:
+        self._compatible_preset = compatible_preset
         self._provider: Optional[str] = None
         self._provider_source: Optional[str] = None  # auto | env | manual
         self.model: Optional[str] = None
@@ -100,6 +130,14 @@ class Config:
         config_path = Path(__file__).parent / "providers.json"
         with open(config_path, "r", encoding="utf-8") as f:
             config_data = json.load(f)
+
+        info = config_data["providers"][COMPATIBLE]
+        preset = self._compatible_preset or os.getenv("OPENAI_COMPATIBLE_PRESET", "custom")
+        info.update(info["presets"].get(preset, {}))
+        info["preset"] = preset
+        tier_prefix = info.get("tier_model_prefix")
+        if tier_prefix and not os.getenv(info["model_env"], "").startswith(tier_prefix):
+            info.pop("tiers", None)
 
         # Backfill aliases when older configs omit them
         if "provider_aliases" not in config_data:
@@ -148,7 +186,7 @@ class Config:
 
     @property
     def provider(self) -> Optional[str]:
-        if self._provider is None:
+        if self._provider_source is None:
             self._detect_provider()
         return self._provider
 
@@ -183,6 +221,13 @@ class Config:
         explicit_provider = os.getenv("PROMPTHEUS_PROVIDER")
         if explicit_provider:
             lowered = self._normalize_provider_id(explicit_provider)
+            # A misplaced preset must not trigger auto-detection of another account.
+            if lowered in config_data["providers"].get(COMPATIBLE, {}).get("presets", {}):
+                self._provider_source = "invalid"
+                self._record_error(
+                    f"Set PROMPTHEUS_PROVIDER={COMPATIBLE} and select your connection with OPENAI_COMPATIBLE_PRESET."
+                )
+                return
             if lowered not in config_data.get("providers", {}):
                 self._record_error(f"Unknown provider '{explicit_provider}' in PROMPTHEUS_PROVIDER")
             elif lowered in SUPPORTED_PROVIDER_IDS:
@@ -235,14 +280,20 @@ class Config:
         Tier names (fast, balanced, best) resolve to the provider's model ID.
         """
         config_data = self._ensure_provider_config()
-        provider_id = self.provider or next(iter(config_data.get("providers", {}) or ["google"]))
+        provider_id = self.provider
+        if not provider_id:
+            return ""
         provider_info = config_data.get("providers", {}).get(provider_id, {})
-        return resolve_model_tier(provider_info, self._get_model_setting(provider_info))
+        return resolve_model_tier(provider_info, self._get_model_setting(provider_info)) or ""
 
     def _get_model_setting(self, provider_info: Dict[str, Any]) -> str:
         # 1. CLI flag (--model)
         if self.model:
             return self.model
+
+        # A compatible endpoint owns its model even when selected by --provider.
+        if self.provider == COMPATIBLE:
+            return os.getenv(provider_info["model_env"], "")
 
         # For manually set providers, skip environment variables and use defaults
         # This allows explicit provider switches to take effect without environment interference
@@ -264,11 +315,15 @@ class Config:
         # 4. Default model from providers.json
         return provider_info.get("default_model", "")
 
-    def get_provider_config(self) -> Dict[str, Any]:
-        """Get provider-specific configuration."""
+    def get_provider_config(self, provider: Optional[str] = None) -> Dict[str, Any]:
+        """Read settings for the requested provider without changing the active selection."""
         config_data = self._ensure_provider_config()
-        provider = self.provider or next(iter(config_data.get("providers", {}) or ["google"]))
-        provider_info = config_data["providers"][provider]
+        provider = provider or self.provider
+        if not provider:
+            raise ValueError("Select a valid provider in PROMPTHEUS_PROVIDER.")
+        provider_info = config_data["providers"].get(provider)
+        if provider_info is None:
+            raise ValueError(f"Unknown provider: {provider}")
 
         config = {}
 
@@ -299,7 +354,27 @@ class Config:
             if value:
                 config[key] = value
 
+        if provider_info.get("default_base_url"):
+            config.setdefault("base_url", provider_info["default_base_url"])
         return config
+
+    def compatible_info(self) -> Dict[str, Any]:
+        return self._ensure_provider_config()["providers"][COMPATIBLE]
+
+    def compatible_model(self) -> str:
+        if self.provider == COMPATIBLE:
+            return self.get_model()
+        info = self.compatible_info()
+        return resolve_model_tier(info, os.getenv(info["model_env"])) or ""
+
+    def compatible_models(self) -> List[str]:
+        info = self.compatible_info()
+        choices = [self.compatible_model(), *info.get("example_models", [])]
+        return list(dict.fromkeys(choice for choice in choices if choice))
+
+    def compatible_error(self) -> Optional[str]:
+        settings = self.get_provider_config(COMPATIBLE)
+        return compatible_error(self.compatible_info(), settings, self.compatible_model())
 
     def get_display_name(self, provider_id: str, provider_info: Optional[Dict[str, Any]] = None) -> str:
         """Return user-friendly display name for a provider."""
@@ -327,6 +402,8 @@ class Config:
         providers = config_data.get("providers", {})
         for name in SUPPORTED_PROVIDER_IDS:
             info = providers.get(name, {})
+            if name == COMPATIBLE and info and self.compatible_error():
+                continue
             env_keys = info.get("api_key_env")
             if not env_keys:
                 continue
@@ -352,11 +429,19 @@ class Config:
     def validate(self) -> bool:
         """Validate that required credentials are available and well-formed."""
         config_data = self._ensure_provider_config()
+        if not self.provider:
+            return False
         provider_config = self.get_provider_config()
         api_key = provider_config.get("api_key")
 
         provider_info = config_data.get("providers", {}).get(self.provider or "", {})
         friendly_name = self.get_display_name(self.provider or "", provider_info)
+
+        if self.provider == COMPATIBLE:
+            error = self.compatible_error()
+            if error:
+                self._record_error(error)
+            return not error
 
         if not api_key:
             self._record_error(f"Oops! No API key found for {friendly_name}")

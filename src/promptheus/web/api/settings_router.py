@@ -2,13 +2,17 @@
 import asyncio
 import logging
 import os
-from typing import Dict, List, Optional
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
-from dotenv import load_dotenv, set_key
+from dotenv import dotenv_values, set_key
 
-from promptheus.config import Config, find_and_load_dotenv
+from promptheus.config import COMPATIBLE, SUPPORTED_PROVIDER_IDS, Config, compatible_error, find_and_load_dotenv
+from promptheus.providers import create_compatible_provider
 from promptheus.utils import get_user_email, get_device_category, sanitize_error_message
 
 router = APIRouter()
@@ -16,6 +20,17 @@ logger = logging.getLogger(__name__)
 
 # Serialize validate_api_key calls that temporarily mutate os.environ
 _validate_lock = asyncio.Lock()
+connection_revision = uuid4().hex
+
+
+def check_connection(connection_revision: Optional[str] = None) -> None:
+    """Reject requests from a tab that still shows a previous compatible endpoint."""
+    if connection_revision is not None and connection_revision != current_revision():
+        raise HTTPException(status_code=409, detail="Connection changed. Reload before sending a prompt.")
+
+
+def current_revision() -> str:
+    return connection_revision
 
 class SettingMetadata(BaseModel):
     key: str
@@ -34,11 +49,18 @@ class SettingsUpdate(BaseModel):
 
 class SettingsResponse(BaseModel):
     settings: List[SettingMetadata]
+    compatible: Dict[str, Any]
 
 
-class ValidationRequest(BaseModel):
-    provider: str
+class ConnectionSettings(BaseModel):
+    preset: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
     api_key: str
+
+
+class ValidationRequest(ConnectionSettings):
+    provider: str
 
 
 class ValidationResponse(BaseModel):
@@ -49,6 +71,85 @@ class ValidationResponse(BaseModel):
     suggestion: Optional[str] = None
     models_available: Optional[List[str]] = None
     account_info: Optional[Dict] = None
+
+
+def _compatible_profiles(config: Config) -> Dict[str, Any]:
+    profiles = {}
+    for preset in ("custom", *config.compatible_info()["presets"]):
+        profile = Config(compatible_preset=preset)
+        info = profile.compatible_info()
+        settings = profile.get_provider_config(COMPATIBLE)
+        url = settings.get("base_url", "")
+        # Never put an accidentally embedded credential in the settings response.
+        profiles[preset] = {
+            "label": "Custom endpoint" if preset == "custom" else info["display_name"],
+            "setup_help": info["setup_help"],
+            "model_help": info["model_help"],
+            "base_url": "" if any(c in url for c in "@?#") else url,
+            "model": settings.get("model", ""),
+            "models": info.get("example_models", []),
+            "has_key": bool(settings.get("api_key")),
+        }
+    return {"preset": config.compatible_info()["preset"], "profiles": profiles}
+
+
+def _connection(form: ConnectionSettings):
+    profile = Config(compatible_preset=form.preset)
+    info = profile.compatible_info()
+    if form.preset != "custom" and form.preset not in info["presets"]:
+        raise ValueError("Choose a valid OpenAI Compatible connection.")
+    settings = profile.get_provider_config(COMPATIBLE)
+    if form.base_url is not None:
+        url = form.base_url.strip()
+        if not form.api_key and url != settings.get("base_url"):
+            raise ValueError("Enter the API key for the new endpoint.")
+        settings["base_url"] = url
+    if form.api_key:
+        settings["api_key"] = form.api_key.strip()
+    if form.model is not None:
+        settings["model"] = form.model.strip()
+    error = compatible_error(info, settings, settings.get("model", ""))
+    if error:
+        raise ValueError(error)
+    return info, settings
+
+
+@router.post("/settings/compatible")
+async def save_compatible(form: ConnectionSettings):
+    """Save the URL, model and key together so a partial edit cannot reroute a key."""
+    global connection_revision
+    try:
+        info, settings = _connection(form)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    updates = {
+        "PROMPTHEUS_PROVIDER": COMPATIBLE,
+        "OPENAI_COMPATIBLE_PRESET": info["preset"],
+        info["model_env"]: settings["model"],
+    }
+    env_path = find_and_load_dotenv()
+    if form.api_key:
+        updates[info["base_url_env"]] = settings["base_url"]
+        updates[info["api_key_env"]] = settings["api_key"]
+    elif env_path:
+        # An inherited key or URL must stay in the shell. Preserve file references verbatim.
+        saved = dotenv_values(env_path)
+        saved_url = saved.get(info["base_url_env"]) or info.get("default_base_url")
+        if saved_url != settings["base_url"] or saved.get(info["api_key_env"]) != settings["api_key"]:
+            env_path = None
+    if env_path:
+        # Stage in the same directory for an atomic replacement of the existing file.
+        path = Path(env_path).resolve()
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            staged = Path(directory) / ".env"
+            staged.write_bytes(path.read_bytes())
+            for key, value in updates.items():
+                set_key(staged, key, value)
+            staged.chmod(0o600)
+            staged.replace(path)
+    os.environ.update(updates)
+    connection_revision = uuid4().hex
+    return {"saved": True, "persistent": bool(env_path)}
 
 
 @router.get("/settings", response_model=SettingsResponse)
@@ -66,7 +167,7 @@ async def get_settings():
             description="Select the AI provider to use for prompt refinement",
             type="select",
             value=app_config.provider or "",
-            options=["", "google", "anthropic", "openai", "groq", "qwen", "glm", "openrouter"],
+            options=["", *SUPPORTED_PROVIDER_IDS],
             category="provider"
         ))
 
@@ -122,7 +223,7 @@ async def get_settings():
                 masked=is_masked
             ))
 
-        return SettingsResponse(settings=settings_list)
+        return SettingsResponse(settings=settings_list, compatible=_compatible_profiles(app_config))
     except Exception as e:
         raise HTTPException(status_code=500, detail=sanitize_error_message(str(e)))
 
@@ -135,7 +236,7 @@ async def update_settings(update: SettingsUpdate, request: Request):
         valid_keys = [
             "PROMPTHEUS_PROVIDER", "PROMPTHEUS_MODEL", "PROMPTHEUS_ENABLE_HISTORY",
             "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-            "GROQ_API_KEY", "DASHSCOPE_API_KEY", "ZHIPUAI_API_KEY", "OPENROUTER_API_KEY"
+            "GROQ_API_KEY", "DASHSCOPE_API_KEY", "ZHIPUAI_API_KEY", "OPENROUTER_API_KEY",
         ]
 
         if update.key not in valid_keys:
@@ -151,11 +252,12 @@ async def update_settings(update: SettingsUpdate, request: Request):
             )
             raise HTTPException(status_code=400, detail=f"Invalid setting key: {update.key}")
 
-        # Update the .env file (if present) and reload environment variables
+        # Changing one key must not reload unrelated credentials or endpoints.
         env_path = find_and_load_dotenv()
+        if update.key == "PROMPTHEUS_PROVIDER" and update.value not in SUPPORTED_PROVIDER_IDS:
+            raise HTTPException(status_code=400, detail="Choose a supported provider.")
         if env_path:
             set_key(env_path, update.key, update.value)
-            load_dotenv(dotenv_path=env_path, override=True)
 
         # Ensure the running process sees the updated value immediately
         os.environ[update.key] = update.value
@@ -219,6 +321,21 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
             if provider_id in {"zai", "zhipuai"}:
                 provider_id = "glm"
             api_key = validation_request.api_key
+            if provider_id == COMPATIBLE:
+                try:
+                    info, settings = _connection(validation_request)
+                    endpoint = create_compatible_provider(info, settings, settings["model"])
+                    if info.get("validate_by_listing_models"):
+                        models = endpoint.get_available_models()
+                    else:
+                        endpoint.light_refine("Validation ping", "Respond with OK")
+                        models = [endpoint.model_name]
+                    return ValidationResponse(valid=True, provider=provider_id, models_available=models)
+                except Exception as exc:
+                    return ValidationResponse(
+                        valid=False, provider=provider_id, error=sanitize_error_message(str(exc)),
+                        error_type="validation_error",
+                    )
 
             # Temporarily set the API key in environment for validation
             env_key_map = {
@@ -228,7 +345,7 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                 "groq": "GROQ_API_KEY",
                 "qwen": "DASHSCOPE_API_KEY",
                 "glm": "ZHIPUAI_API_KEY",
-                "openrouter": "OPENROUTER_API_KEY"
+                "openrouter": "OPENROUTER_API_KEY",
             }
 
             if provider_id not in env_key_map:
@@ -237,7 +354,7 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                     provider=provider_id,
                     error=f"Unknown provider: {provider_id}",
                     error_type="invalid_provider",
-                    suggestion="Choose a valid provider: google, openai, anthropic, groq, qwen, glm, or openrouter"
+                    suggestion="Choose a valid provider from Settings."
                 )
 
             env_key = env_key_map[provider_id]
@@ -330,25 +447,13 @@ async def validate_api_key(validation_request: ValidationRequest, request: Reque
                 # Try to initialize the provider with current configuration and provider-scoped model
                 provider = get_provider(provider_id, app_config, model_for_validation)
 
-                # Test with a simple prompt
-                test_prompt = "Validation ping"
-                validation_instruction = "Respond with 'OK'"
                 try:
-                    # Try to generate a response (this will validate the API key)
-                    response = provider.light_refine(
-                        prompt=test_prompt,
-                        system_instruction=validation_instruction
-                    )
-
-                    # If we got here, the API key is valid
-                    models_available = []
+                    provider.light_refine(prompt="Validation ping", system_instruction="Respond with 'OK'")
                     try:
-                        # Try to get available models if provider supports it
-                        if hasattr(provider, 'get_available_models'):
-                            models_available = provider.get_available_models()
+                        models_available = provider.get_available_models()
                     except Exception:
-                        # Not all providers support this, so just continue
-                        pass
+                        # Listing is optional once a generation has validated the key.
+                        models_available = []
 
                     # Log successful validation
                     logger.info(

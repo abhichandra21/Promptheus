@@ -23,7 +23,7 @@ from promptheus.constants import (
     DEFAULT_TWEAK_MAX_TOKENS,
     RESPONSES_API_TIMEOUT,
 )
-from promptheus.config import SUPPORTED_PROVIDER_IDS, resolve_model_tier
+from promptheus.config import COMPATIBLE, SUPPORTED_PROVIDER_IDS, compatible_error, resolve_model_tier
 from promptheus.utils import sanitize_error_message
 from promptheus.exceptions import ProviderAPIError
 
@@ -44,6 +44,7 @@ class LLMProvider(ABC):
     # Whether json_mode requests send QUESTION_SCHEMA for constrained decoding.
     # Flipped off per instance the first time a model rejects the schema.
     _question_schema_enabled: bool = True
+    _allow_json_fallback: bool = True
 
     @abstractmethod
     def generate_questions(self, initial_prompt: str, system_instruction: str) -> Optional[Dict[str, Any]]:
@@ -141,7 +142,7 @@ class LLMProvider(ABC):
         try:
             return self._generate_text(prompt, system_instruction, json_mode=True, max_tokens=max_tokens)
         except ProviderAPIError as exc:
-            if not self._question_schema_enabled or not _is_schema_rejection(exc):
+            if not self._allow_json_fallback or not self._question_schema_enabled or not _is_schema_rejection(exc):
                 raise
             logger.info("%s rejected the question schema; retrying with plain JSON mode", type(self).__name__)
             self._question_schema_enabled = False
@@ -609,6 +610,12 @@ class OpenAICompatibleProvider(LLMProvider):
 
     PROVIDER_LABEL = "OpenAI"
     # Endpoint preference is learned per model at runtime; no hardcoded prefixes.
+    # True for servers that have only Chat Completions, so the Responses API is never tried.
+    _chat_only: bool = False
+    _reject_truncated: bool = False
+    _min_max_tokens: int = 0
+    # Turned off for an endpoint that rejects response_format altogether.
+    _json_format_enabled: bool = True
 
     def __init__(
         self,
@@ -622,14 +629,19 @@ class OpenAICompatibleProvider(LLMProvider):
         provider_label: Optional[str] = None,
         responses_only_patterns: Optional[List[str]] = None,
         endpoint_cache_path: Optional[Path] = None,
-        **client_kwargs: Any,
+        **extra_options: Any,
     ) -> None:
         from openai import OpenAI
+
+        # The OpenAI SDK fills in OPENAI_API_KEY when api_key is None, which would send
+        # that key to whatever service this provider points at.
+        if not api_key:
+            raise ValueError(f"No API key set for {provider_label or self.PROVIDER_LABEL}")
 
         client_kwargs: Dict[str, Any] = {
             "api_key": api_key,
             "timeout": timeout,
-            **client_kwargs,
+            **extra_options,
         }
         if base_url:
             client_kwargs["base_url"] = base_url
@@ -662,7 +674,7 @@ class OpenAICompatibleProvider(LLMProvider):
             _append_json_instruction(prompt) if json_mode else prompt,
         )
 
-        limit = max_tokens or DEFAULT_REFINEMENT_MAX_TOKENS
+        limit = max(max_tokens or DEFAULT_REFINEMENT_MAX_TOKENS, self._min_max_tokens)
 
         response_mode = "chat"
 
@@ -682,7 +694,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     "type": "json_schema",
                     "json_schema": {"name": QUESTION_SCHEMA_NAME, "schema": QUESTION_SCHEMA, "strict": True},
                 }
-            elif json_mode:
+            elif json_mode and self._json_format_enabled:
                 params["response_format"] = {"type": "json_object"}
             return self.client.chat.completions.create(**params)
 
@@ -734,6 +746,8 @@ class OpenAICompatibleProvider(LLMProvider):
             raise RuntimeError("Failed to invoke Responses API with provided parameters")
 
         def _prefer_responses_first() -> bool:
+            if self._chat_only:
+                return False
             if preferred_mode == "responses":
                 return True
             if preferred_mode == "chat":
@@ -749,7 +763,8 @@ class OpenAICompatibleProvider(LLMProvider):
             else:
                 response_mode = "chat"
                 response = _call_chat()
-                self._record_endpoint_choice("chat")
+                if not self._chat_only:
+                    self._record_endpoint_choice("chat")
         except Exception as first_exc:  # pragma: no cover - network failures
             sanitized_first = sanitize_error_message(str(first_exc))
             lower_msg = sanitized_first.lower()
@@ -762,7 +777,9 @@ class OpenAICompatibleProvider(LLMProvider):
                 "unrecognized request argument",
                 "unsupported parameter",
             )
-            if response_mode == "responses" or any(trigger in lower_msg for trigger in fallback_triggers):
+            if not self._chat_only and (
+                response_mode == "responses" or any(trigger in lower_msg for trigger in fallback_triggers)
+            ):
                 logger.info("%s API rejected initial endpoint; retrying via alternate endpoint", self._provider_label)
                 try:
                     if response_mode == "responses":
@@ -815,6 +832,11 @@ class OpenAICompatibleProvider(LLMProvider):
             if not response.choices:
                 raise RuntimeError(f"{self._provider_label} API returned no choices")
             choice = response.choices[0]
+            if self._reject_truncated and getattr(choice, "finish_reason", None) == "length":
+                raise ProviderAPIError(
+                    f"{self._provider_label} response was truncated at max_tokens={limit}. "
+                    "Try a shorter prompt."
+                )
             message = getattr(choice, "message", None)
             text = _coerce_message_content(getattr(message, "content", None))
         if not text:
@@ -937,6 +959,66 @@ class GLMProvider(OpenAICompatibleProvider):
             base_url=base_url or self.DEFAULT_BASE_URL,
             provider_label="GLM",
         )
+
+
+class CompatibleChatProvider(OpenAICompatibleProvider):
+    """An explicitly configured Chat Completions endpoint."""
+
+    _chat_only = True
+    _reject_truncated = True
+
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str = "",
+        *,
+        base_url: str,
+        provider_label: str = "OpenAI Compatible",
+        timeout_seconds: int = DEFAULT_PROVIDER_TIMEOUT,
+        max_retries: Optional[int] = None,
+        min_max_tokens: int = 0,
+        allow_json_fallback: bool = True,
+    ) -> None:
+        from openai import DefaultHttpxClient
+
+        if not api_key or not api_key.strip():
+            raise ValueError("No API key set for the compatible endpoint")
+        if not base_url or not base_url.strip() or not model_name.strip():
+            raise ValueError("Set both the compatible endpoint URL and model")
+        sdk_options: Dict[str, Any] = {}
+        if max_retries is not None:
+            sdk_options["max_retries"] = max_retries
+        self._min_max_tokens = min_max_tokens
+        self._allow_json_fallback = allow_json_fallback
+        super().__init__(
+            api_key=api_key,
+            model_name=model_name,
+            base_url=base_url,
+            provider_label=provider_label,
+            timeout=timeout_seconds,
+            http_client=DefaultHttpxClient(follow_redirects=False),
+            **sdk_options,
+        )
+        # The SDK also reads native OpenAI account identifiers from the environment.
+        self.client.organization = None
+        self.client.project = None
+
+    def _generate_question_json(
+        self,
+        prompt: str,
+        system_instruction: str,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        try:
+            return super()._generate_question_json(prompt, system_instruction, max_tokens)
+        except ProviderAPIError as exc:
+            # Some servers reject response_format altogether; the prompt itself already asks for JSON.
+            if not self._allow_json_fallback or not self._json_format_enabled or not _is_schema_rejection(exc):
+                raise
+            logger.info("%s rejected response_format; retrying without it", self._provider_label)
+            self._question_schema_enabled = False
+            self._json_format_enabled = False
+            return self._generate_text(prompt, system_instruction, json_mode=True, max_tokens=max_tokens)
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
@@ -1101,18 +1183,39 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         return ["openrouter/auto"]
 
 
+def create_compatible_provider(info: Dict[str, Any], settings: Dict[str, Any], model: str) -> CompatibleChatProvider:
+    error = compatible_error(info, settings, model)
+    if error:
+        raise ValueError(error)
+    return CompatibleChatProvider(
+        api_key=settings["api_key"],
+        model_name=model,
+        base_url=settings["base_url"],
+        provider_label=info["display_name"],
+        **info.get("request_options", {}),
+    )
+
+
 def get_provider(provider_name: str, config: Config, model_name: Optional[str] = None) -> LLMProvider:
     """Factory function to get the appropriate provider."""
-    provider_config = config.get_provider_config()
+    if provider_name == "gemini":
+        provider_name = "google"
+    provider_config = config.get_provider_config(provider_name)
     provider_info = config._ensure_provider_config().get("providers", {}).get(provider_name, {})
-    model_to_use = resolve_model_tier(provider_info, model_name) or config.get_model()
+    if not model_name:
+        if config.provider == provider_name:
+            model_name = config.get_model()
+        else:
+            # The active provider's model may belong to a different service.
+            model_name = provider_config.get("model") or provider_info.get("default_model")
+    model_to_use = resolve_model_tier(provider_info, model_name) or ""
     responses_only_patterns = provider_config.get("responses_only_patterns", [])
 
     # OpenRouter should always rely on its auto-routing model to avoid per-model permission errors
     if provider_name == "openrouter":
         model_to_use = "openrouter/auto"
 
-    if provider_name in ("google", "gemini"):
+    if provider_name == "google":
         return GeminiProvider(
             api_key=provider_config["api_key"],
             model_name=model_to_use,
@@ -1154,6 +1257,8 @@ def get_provider(provider_name: str, config: Config, model_name: Optional[str] =
             model_name=model_to_use,
             base_url=provider_config.get("base_url"),
         )
+    if provider_name == COMPATIBLE:
+        return create_compatible_provider(provider_info, provider_config, model_to_use)
     raise ValueError(f"Unknown provider: {provider_name}")
 
 
@@ -1169,14 +1274,9 @@ def get_available_providers(config) -> Dict[str, Any]:
         if not provider_info:
             continue
 
-        # Check if this provider has API key configured
-        api_key_env = provider_info.get("api_key_env")
-        keys = api_key_env if isinstance(api_key_env, list) else [api_key_env]
-        is_configured = any(os.getenv(key_env) for key_env in keys if key_env)
-        
         available_providers[provider_id] = {
             "name": provider_info.get("display_name", provider_info.get("name", provider_id.title())),
-            "available": is_configured,
+            "available": validate_provider(provider_id, config),
             "default_model": provider_info.get("default_model", "")
         }
     
@@ -1193,6 +1293,8 @@ def validate_provider(provider_id: str, config) -> bool:
     provider_info = config_data.get("providers", {}).get(provider_id)
     if not provider_info:
         return False
+    if provider_id == COMPATIBLE:
+        return not config.compatible_error()
 
     api_key_env = provider_info.get("api_key_env")
     if isinstance(api_key_env, list):
@@ -1214,4 +1316,5 @@ __all__ = [
     "QwenProvider",
     "GLMProvider",
     "OpenRouterProvider",
+    "CompatibleChatProvider",
 ]

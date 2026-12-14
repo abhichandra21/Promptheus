@@ -5,7 +5,7 @@ from typing import List
 
 from rich.console import Console
 
-from promptheus.config import Config
+from promptheus.config import COMPATIBLE, Config
 from promptheus.exceptions import InvalidProviderError
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,15 @@ def generate_template(config: Config, console: Console, providers_input: str) ->
             for key in keys:
                 if key:
                     template_lines.append(f"{key}='YOUR_{key.upper()}_HERE'")
+
+        if provider_name == COMPATIBLE:
+            template_lines.extend([
+                f"OPENAI_COMPATIBLE_PRESET={provider_info['preset']}",
+                f"{provider_info['base_url_env']}={provider_info.get('default_base_url', '')}",
+                f"{provider_info['model_env']}=",
+            ])
+            all_template_lines.extend(template_lines)
+            continue
 
         optional_vars = [v for k, v in provider_info.items() if k.endswith("_env") and k not in ["api_key_env", "model_env"]]
         if optional_vars:
